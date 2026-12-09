@@ -6,3 +6,8 @@ venv/
 .pytest_cache/
 outputs/*
 !outputs/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.pdmodel
+*.pdiparams

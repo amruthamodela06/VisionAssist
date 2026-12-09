@@ -82,6 +82,14 @@ class InvalidImageError(VisionAssistError):
         )
 
 
+class ObjectDetectionError(Exception):
+    """Raised when YOLO object detection initialization or inference fails."""
+
+
+class OCRError(Exception):
+    """Raised when PaddleOCR initialization or inference fails."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register global exception handlers on the FastAPI application."""
 

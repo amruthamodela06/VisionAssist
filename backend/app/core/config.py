@@ -57,6 +57,23 @@ class Settings(BaseModel):
     )
     allowed_image_formats: tuple[str, ...] = ("JPEG", "PNG", "WEBP")
 
+    # Phase 2: YOLO11n Object Detection (CPU-only)
+    yolo_model_path: str = Field(default="yolo11n.pt")
+    yolo_confidence_threshold: float = Field(default=0.25, ge=0.0, le=1.0)
+    yolo_device: str = Field(default="cpu")
+
+    # Phase 2: PaddleOCR (CPU-only)
+    ocr_language: str = Field(default="en")
+    ocr_device: str = Field(default="cpu")
+    ocr_enable_mkldnn: bool = Field(default=False)
+    ocr_use_doc_orientation_classify: bool = Field(default=False)
+    ocr_use_doc_unwarping: bool = Field(default=False)
+    ocr_use_textline_orientation: bool = Field(default=False)
+    ocr_min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+
+    # Model initialization lifecycle
+    eager_load_models: bool = Field(default=False)
+
     @field_validator("log_level")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -67,10 +84,31 @@ class Settings(BaseModel):
             return "INFO"
         return normalized
 
+    @field_validator("yolo_device", "ocr_device")
+    @classmethod
+    def validate_cpu_only_device(cls, value: str) -> str:
+        """Enforce CPU-only execution for Phase 2 inference modules."""
+        normalized = value.strip().lower()
+        if normalized != "cpu":
+            raise ValueError(
+                f"Unsupported device '{value}'. VisionAssist requires CPU-only execution ('cpu')."
+            )
+        return normalized
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size in bytes."""
         return self.max_upload_size_mb * 1024 * 1024
+
+    def resolve_yolo_model_path(self) -> str:
+        """Resolve the YOLO weights path, preferring VisionAssist/models/ for bare filenames."""
+        configured = Path(self.yolo_model_path)
+        if configured.is_absolute() or configured.exists():
+            return str(configured)
+        if len(configured.parts) == 1:
+            models_candidate = _BACKEND_DIR.parent / "models" / configured.name
+            return str(models_candidate)
+        return str(configured)
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -90,6 +128,21 @@ class Settings(BaseModel):
             port=int(os.getenv("PORT", "8000")),
             cors_origins=_parse_csv(os.getenv("CORS_ORIGINS"), default_origins),
             max_upload_size_mb=int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")),
+            yolo_model_path=os.getenv("YOLO_MODEL_PATH", "yolo11n.pt"),
+            yolo_confidence_threshold=float(os.getenv("YOLO_CONFIDENCE_THRESHOLD", "0.25")),
+            yolo_device=os.getenv("YOLO_DEVICE", "cpu"),
+            ocr_language=os.getenv("OCR_LANGUAGE", "en"),
+            ocr_device=os.getenv("OCR_DEVICE", "cpu"),
+            ocr_enable_mkldnn=_parse_bool(os.getenv("OCR_ENABLE_MKLDNN"), default=False),
+            ocr_use_doc_orientation_classify=_parse_bool(
+                os.getenv("OCR_USE_DOC_ORIENTATION_CLASSIFY"), default=False
+            ),
+            ocr_use_doc_unwarping=_parse_bool(os.getenv("OCR_USE_DOC_UNWARPING"), default=False),
+            ocr_use_textline_orientation=_parse_bool(
+                os.getenv("OCR_USE_TEXTLINE_ORIENTATION"), default=False
+            ),
+            ocr_min_confidence=float(os.getenv("OCR_MIN_CONFIDENCE", "0.0")),
+            eager_load_models=_parse_bool(os.getenv("EAGER_LOAD_MODELS"), default=False),
         )
 
 

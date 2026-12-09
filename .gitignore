@@ -23,6 +23,11 @@ backend/outputs/*
 !backend/outputs/.gitkeep
 models/*
 !models/.gitkeep
+*.pt
+*.pth
+*.onnx
+*.pdmodel
+*.pdiparams
 
 # IDE & OS
 .vscode/
