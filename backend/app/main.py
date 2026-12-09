@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from fastapi import FastAPI, Request, Response
@@ -13,6 +14,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router as api_router
 from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
+from app.modules.object_detection import ObjectDetector
+from app.modules.ocr import TextRecognizer
+from app.services.analysis_service import AnalysisService
 
 
 class _StructuredFormatter(logging.Formatter):
@@ -25,7 +29,23 @@ class _StructuredFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
         }
-        for key in ("request_id", "error_code", "status_code", "image_format", "width", "height"):
+        for key in (
+            "request_id",
+            "error_code",
+            "status_code",
+            "image_format",
+            "width",
+            "height",
+            "object_count",
+            "text_count",
+            "detection_count",
+            "init_time_ms",
+            "inference_time_ms",
+            "object_detection_ms",
+            "ocr_ms",
+            "total_analysis_ms",
+            "device",
+        ):
             value = getattr(record, key, None)
             if value is not None:
                 payload[key] = value
@@ -46,17 +66,40 @@ def configure_logging(log_level: str) -> None:
     root_logger.addHandler(handler)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    object_detector: ObjectDetector | None = None,
+    text_recognizer: TextRecognizer | None = None,
+) -> FastAPI:
     """Create and configure the VisionAssist FastAPI application."""
     active_settings = settings or get_settings()
     configure_logging(active_settings.log_level)
+
+    detector = object_detector or ObjectDetector(settings=active_settings)
+    recognizer = text_recognizer or TextRecognizer(settings=active_settings)
+    analysis_service = AnalysisService(
+        settings=active_settings,
+        object_detector=detector,
+        text_recognizer=recognizer,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if active_settings.eager_load_models:
+            analysis_service.preload_models()
+        yield
 
     application = FastAPI(
         title=active_settings.app_name,
         version=active_settings.app_version,
         debug=active_settings.debug,
-        description="Backend API for VisionAssist scene understanding (Phase 1 foundation).",
+        description="Backend API for VisionAssist scene understanding (Phase 2: YOLO11n + PaddleOCR).",
+        lifespan=lifespan,
     )
+    application.state.object_detector = detector
+    application.state.text_recognizer = recognizer
+    application.state.analysis_service = analysis_service
 
     application.add_middleware(
         CORSMiddleware,

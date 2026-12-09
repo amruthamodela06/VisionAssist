@@ -16,11 +16,14 @@ router = APIRouter()
 _READ_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 
-def get_analysis_service(
-    settings: Settings = Depends(get_settings),
-) -> AnalysisService:
-    """Provide an AnalysisService instance configured with runtime settings."""
-    return AnalysisService(settings=settings)
+def get_analysis_service(request: Request) -> AnalysisService:
+    """Return the application's reusable AnalysisService instance."""
+    service: AnalysisService | None = getattr(request.app.state, "analysis_service", None)
+    if service is None:
+        settings = get_settings()
+        service = AnalysisService(settings=settings)
+        request.app.state.analysis_service = service
+    return service
 
 
 async def _read_upload_bounded(
