@@ -1,46 +1,49 @@
 # VisionAssist Backend Architecture
 
-This document describes the modular backend architecture established in **Phase 1**.
+This document describes the modular backend architecture across **Phase 1** (foundation) and **Phase 2** (CPU object detection and OCR).
 
 ## Design Principles
 
 - **Separation of Concerns:** HTTP routing, request orchestration, configuration, schemas, and AI modules live in distinct packages.
-- **No Premature AI Coupling:** AI modules (`object_detection.py`, `ocr.py`, `depth_estimation.py`, `context_fusion.py`, `vlm.py`) are documented placeholders in Phase 1 so each can be implemented and tested independently in Phases 2–5.
-- **Fail-Safe & Stateless:** Uploaded images are validated in memory, never written permanently to disk, and never trusted by filename.
+- **Modular AI Pipeline:** Each computer vision capability lives behind its own class and interface so modules can be developed, swapped, and unit-tested independently.
+- **Reusable CPU Models:** `ObjectDetector` and `TextRecognizer` are instantiated once per application (`create_app`), initialized once (lazily on first use or eagerly via `lifespan` when `EAGER_LOAD_MODELS=true`), and reused across all requests.
+- **Graceful Degradation:** If either YOLO11n or PaddleOCR fails during inference or initialization, the failure is logged internally with `request_id` and isolated via `module_status`, without crashing the request or leaking internal paths/tracebacks.
+- **Fail-Safe & Stateless:** Uploaded images are decoded and analyzed in memory, never written permanently to disk, and never trusted by filename.
 
 ## Backend Layers
 
-```
+```text
 HTTP Request
    │
    ▼
-app/main.py            (App factory, CORS, request-ID middleware, structured logging, exception handlers)
+app/main.py            (App factory, lifespan preload, CORS, X-Request-ID, JSON logging, exception handlers)
    │
    ▼
-app/api/routes.py      (FastAPI endpoints: GET /health, POST /analyze; bounded upload reading)
+app/api/routes.py      (FastAPI endpoints: GET /health, POST /analyze; bounded chunked upload reading)
    │
    ▼
-app/services/analysis_service.py  (Validation & orchestration pipeline)
+app/services/analysis_service.py  (Validation + sequential CPU pipeline orchestration + timings)
    │
-   ├──► app/core/config.py        (Environment-backed Settings via python-dotenv & Pydantic)
+   ├──► app/core/config.py        (Environment-backed Settings; CPU-only device enforcement)
    ├──► app/core/exceptions.py    (Domain exceptions & standardized JSON error responses)
-   ├──► app/schemas/response.py   (Pydantic response contracts)
-   └──► app/modules/              (Future AI pipeline components)
-          ├── object_detection.py (Phase 2: Ultralytics YOLO11n)
-          ├── ocr.py              (Phase 2: PaddleOCR)
-          ├── depth_estimation.py (Phase 3: Depth Anything V2 Small)
-          ├── context_fusion.py   (Phase 4: Spatial & text association)
-          └── vlm.py              (Phase 5: Hosted Vision-Language Model)
+   ├──► app/schemas/response.py   (Pydantic response contracts, module_status, timings_ms)
+   └──► app/modules/              (AI pipeline components)
+          ├── object_detection.py (Phase 2: Ultralytics YOLO11n on CPU)
+          ├── ocr.py              (Phase 2: PaddleOCR 3.x on CPU)
+          ├── depth_estimation.py (Phase 3 placeholder: Depth Anything V2 Small)
+          ├── context_fusion.py   (Phase 4 placeholder: Spatial & text association)
+          └── vlm.py              (Phase 5 placeholder: Hosted Vision-Language Model)
 ```
 
 ## Module Responsibilities
 
 | Path | Responsibility |
 | :--- | :--- |
-| `app/main.py` | Creates the FastAPI app, configures structured JSON logging, attaches `X-Request-ID`, configures CORS from settings, and registers exception handlers. |
-| `app/api/routes.py` | Defines HTTP routes (`GET /health`, `POST /analyze`), performs bounded chunked reading of multipart uploads, and delegates processing to `AnalysisService`. |
-| `app/services/analysis_service.py` | Validates content type, payload size, and decoded image integrity (Pillow + OpenCV), extracts actual image metadata, and returns the Phase 1 response. |
-| `app/core/config.py` | Loads `.env` settings (`APP_NAME`, `APP_VERSION`, `CORS_ORIGINS`, `MAX_UPLOAD_SIZE_MB`, etc.) with typed defaults. |
-| `app/core/exceptions.py` | Defines `VisionAssistError` subclasses (`EmptyFileError`, `UnsupportedMediaTypeError`, `PayloadTooLargeError`, `InvalidImageError`) and maps them to clean JSON responses. |
-| `app/schemas/response.py` | Defines `HealthResponse`, `ImageMetadata`, `AnalysisResult`, `AnalyzeResponse`, and `ErrorResponse`. |
-| `app/modules/*` | Documented placeholder interfaces for Phases 2–5. |
+| `app/main.py` | Creates the FastAPI app (`create_app`), manages reusable `ObjectDetector` / `TextRecognizer` / `AnalysisService` on `app.state`, configures structured JSON logging, `X-Request-ID`, CORS, and exception handlers. |
+| `app/api/routes.py` | Defines `GET /health` and `POST /analyze`, performs bounded 1 MiB chunked reading of multipart uploads, and delegates processing to the reusable `AnalysisService`. |
+| `app/services/analysis_service.py` | Validates MIME type, payload size, and decoded image integrity (Pillow + OpenCV), runs `ObjectDetector` and `TextRecognizer` sequentially on the decoded BGR `numpy.ndarray`, handles per-module failures gracefully, and measures `timings_ms` via `time.perf_counter()`. |
+| `app/modules/object_detection.py` | Implements `ObjectDetector` using Ultralytics YOLO11n (`yolo11n.pt`) on CPU (`device="cpu"`), with thread-safe one-time loading, configurable confidence threshold, and pixel-clamped bounding boxes. |
+| `app/modules/ocr.py` | Implements `TextRecognizer` using PaddleOCR 3.x (`PaddleOCR.predict`) on CPU (`device="cpu"`, `enable_mkldnn=False`), with thread-safe one-time initialization and normalized text/confidence/bounding-box output. |
+| `app/core/config.py` | Loads `.env` settings via `python-dotenv` and validates CPU-only constraints (`yolo_device == "cpu"`, `ocr_device == "cpu"`). |
+| `app/core/exceptions.py` | Defines HTTP validation errors (`EmptyFileError`, `UnsupportedMediaTypeError`, `PayloadTooLargeError`, `InvalidImageError`) and module exceptions (`ObjectDetectionError`, `OCRError`). |
+| `app/schemas/response.py` | Defines `HealthResponse`, `ImageMetadata`, `BoundingBox`, `DetectedObject`, `RecognizedText`, `AnalysisResult`, `ModuleStatusSummary`, `TimingsMetadata`, `AnalyzeResponse`, and `ErrorResponse`. |
