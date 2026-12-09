@@ -1,0 +1,130 @@
+"""Custom domain exceptions and FastAPI exception handlers."""
+
+from __future__ import annotations
+
+import logging
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
+
+logger = logging.getLogger("visionassist.exceptions")
+
+
+class VisionAssistError(Exception):
+    """Base exception for handled application errors."""
+
+    def __init__(
+        self,
+        message: str,
+        status_code: int = status.HTTP_400_BAD_REQUEST,
+        error_code: str = "bad_request",
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.status_code = status_code
+        self.error_code = error_code
+        self.request_id = request_id
+
+
+class EmptyFileError(VisionAssistError):
+    """Raised when an uploaded file has zero bytes."""
+
+    def __init__(self, request_id: str | None = None) -> None:
+        super().__init__(
+            message="Uploaded image file is empty.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            error_code="empty_file",
+            request_id=request_id,
+        )
+
+
+class UnsupportedMediaTypeError(VisionAssistError):
+    """Raised when the declared or decoded file format is not supported."""
+
+    def __init__(
+        self,
+        message: str = "Unsupported image format. Allowed formats: JPEG, JPG, PNG, WebP.",
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            error_code="unsupported_media_type",
+            request_id=request_id,
+        )
+
+
+class PayloadTooLargeError(VisionAssistError):
+    """Raised when the uploaded image exceeds the configured size limit."""
+
+    def __init__(self, max_size_mb: int, request_id: str | None = None) -> None:
+        super().__init__(
+            message=f"Uploaded image exceeds the maximum allowed size of {max_size_mb} MB.",
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            error_code="payload_too_large",
+            request_id=request_id,
+        )
+
+
+class InvalidImageError(VisionAssistError):
+    """Raised when uploaded bytes cannot be decoded as a valid image."""
+
+    def __init__(
+        self,
+        message: str = "Uploaded file is corrupted or not a valid image.",
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_400_BAD_REQUEST,
+            error_code="invalid_image",
+            request_id=request_id,
+        )
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Register global exception handlers on the FastAPI application."""
+
+    @app.exception_handler(VisionAssistError)
+    async def handle_vision_assist_error(
+        request: Request,
+        exc: VisionAssistError,
+    ) -> JSONResponse:
+        request_id = exc.request_id or getattr(request.state, "request_id", None)
+        logger.warning(
+            "Request failed with handled error",
+            extra={
+                "request_id": request_id,
+                "error_code": exc.error_code,
+                "status_code": exc.status_code,
+            },
+        )
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "request_id": request_id,
+                "status": "error",
+                "error_code": exc.error_code,
+                "message": exc.message,
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_error(
+        request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+        logger.exception(
+            "Unhandled server exception",
+            extra={"request_id": request_id},
+        )
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "request_id": request_id,
+                "status": "error",
+                "error_code": "internal_server_error",
+                "message": "An unexpected internal error occurred.",
+            },
+        )
