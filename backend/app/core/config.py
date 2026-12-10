@@ -74,6 +74,18 @@ class Settings(BaseModel):
     # Model initialization lifecycle
     eager_load_models: bool = Field(default=False)
 
+    # Phase 3: Depth Anything V2 Small (CPU-only)
+    depth_model_name: str = Field(default="depth-anything/Depth-Anything-V2-Small-hf")
+    depth_cache_dir: str | None = Field(default=None)
+    depth_device: str = Field(default="cpu")
+    depth_input_size: int = Field(default=518, ge=140, le=1036)
+    depth_norm_low_percentile: float = Field(default=2.0, ge=0.0, lt=50.0)
+    depth_norm_high_percentile: float = Field(default=98.0, gt=50.0, le=100.0)
+    depth_near_threshold: float = Field(default=0.65, gt=0.0, le=1.0)
+    depth_middle_threshold: float = Field(default=0.35, ge=0.0, lt=1.0)
+    depth_box_central_fraction: float = Field(default=0.6, gt=0.1, le=1.0)
+    depth_debug_visualization: bool = Field(default=False)
+
     @field_validator("log_level")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -84,7 +96,7 @@ class Settings(BaseModel):
             return "INFO"
         return normalized
 
-    @field_validator("yolo_device", "ocr_device")
+    @field_validator("yolo_device", "ocr_device", "depth_device")
     @classmethod
     def validate_cpu_only_device(cls, value: str) -> str:
         """Enforce CPU-only execution for Phase 2 inference modules."""
@@ -143,6 +155,20 @@ class Settings(BaseModel):
             ),
             ocr_min_confidence=float(os.getenv("OCR_MIN_CONFIDENCE", "0.0")),
             eager_load_models=_parse_bool(os.getenv("EAGER_LOAD_MODELS"), default=False),
+            depth_model_name=os.getenv(
+                "DEPTH_MODEL_NAME", "depth-anything/Depth-Anything-V2-Small-hf"
+            ),
+            depth_cache_dir=os.getenv("DEPTH_CACHE_DIR") or None,
+            depth_device=os.getenv("DEPTH_DEVICE", "cpu"),
+            depth_input_size=int(os.getenv("DEPTH_INPUT_SIZE", "518")),
+            depth_norm_low_percentile=float(os.getenv("DEPTH_NORM_LOW_PERCENTILE", "2.0")),
+            depth_norm_high_percentile=float(os.getenv("DEPTH_NORM_HIGH_PERCENTILE", "98.0")),
+            depth_near_threshold=float(os.getenv("DEPTH_NEAR_THRESHOLD", "0.65")),
+            depth_middle_threshold=float(os.getenv("DEPTH_MIDDLE_THRESHOLD", "0.35")),
+            depth_box_central_fraction=float(os.getenv("DEPTH_BOX_CENTRAL_FRACTION", "0.6")),
+            depth_debug_visualization=_parse_bool(
+                os.getenv("DEPTH_DEBUG_VISUALIZATION"), default=False
+            ),
         )
 
 

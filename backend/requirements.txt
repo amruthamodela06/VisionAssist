@@ -17,3 +17,6 @@ torchvision>=0.20.0,<1.0.0
 ultralytics>=8.4.0,<9.0.0
 paddlepaddle>=3.3.0,<4.0.0
 paddleocr>=3.8.0,<4.0.0
+
+# Phase 3: CPU-only monocular depth estimation (Depth Anything V2 Small)
+transformers>=4.43.0,<6.0.0

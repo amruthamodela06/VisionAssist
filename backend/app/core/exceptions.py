@@ -90,6 +90,10 @@ class OCRError(Exception):
     """Raised when PaddleOCR initialization or inference fails."""
 
 
+class DepthEstimationError(Exception):
+    """Raised when Depth Anything V2 initialization or inference fails."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register global exception handlers on the FastAPI application."""
 
