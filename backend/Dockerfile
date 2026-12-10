@@ -8,7 +8,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8000 \
     YOLO_CONFIG_DIR=/tmp/ultralytics \
     PADDLE_PDX_CACHE_HOME=/root/.paddlex \
-    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+    PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
+    HF_HOME=/root/.cache/huggingface \
+    HF_HUB_DISABLE_SYMLINKS_WARNING=1
 
 WORKDIR /app
 
@@ -38,7 +40,7 @@ COPY .env.example ./.env.example
 COPY outputs/.gitkeep ./outputs/.gitkeep
 
 # Create mount points for persistent model cache volumes (no weights baked into image)
-RUN mkdir -p /models /root/.paddlex /tmp/ultralytics
+RUN mkdir -p /models /root/.paddlex /root/.cache/huggingface /tmp/ultralytics
 
 EXPOSE 8000
 
