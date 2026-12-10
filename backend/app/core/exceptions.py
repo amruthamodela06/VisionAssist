@@ -94,6 +94,10 @@ class DepthEstimationError(Exception):
     """Raised when Depth Anything V2 initialization or inference fails."""
 
 
+class ContextFusionError(Exception):
+    """Raised when deterministic context fusion fails."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register global exception handlers on the FastAPI application."""
 

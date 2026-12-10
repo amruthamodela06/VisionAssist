@@ -86,6 +86,12 @@ class Settings(BaseModel):
     depth_box_central_fraction: float = Field(default=0.6, gt=0.1, le=1.0)
     depth_debug_visualization: bool = Field(default=False)
 
+    # Phase 4: Deterministic Context Fusion
+    fusion_ocr_containment_threshold: float = Field(default=0.5, gt=0.0, le=1.0)
+    fusion_ocr_iou_threshold: float = Field(default=0.15, gt=0.0, le=1.0)
+    fusion_spatial_gap_ratio: float = Field(default=0.05, ge=0.0, le=0.5)
+    fusion_depth_diff_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
+
     @field_validator("log_level")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -168,6 +174,18 @@ class Settings(BaseModel):
             depth_box_central_fraction=float(os.getenv("DEPTH_BOX_CENTRAL_FRACTION", "0.6")),
             depth_debug_visualization=_parse_bool(
                 os.getenv("DEPTH_DEBUG_VISUALIZATION"), default=False
+            ),
+            fusion_ocr_containment_threshold=float(
+                os.getenv("FUSION_OCR_CONTAINMENT_THRESHOLD", "0.5")
+            ),
+            fusion_ocr_iou_threshold=float(
+                os.getenv("FUSION_OCR_IOU_THRESHOLD", "0.15")
+            ),
+            fusion_spatial_gap_ratio=float(
+                os.getenv("FUSION_SPATIAL_GAP_RATIO", "0.05")
+            ),
+            fusion_depth_diff_threshold=float(
+                os.getenv("FUSION_DEPTH_DIFF_THRESHOLD", "0.1")
             ),
         )
 
