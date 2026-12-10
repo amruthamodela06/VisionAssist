@@ -14,6 +14,7 @@ from PIL import Image, UnidentifiedImageError
 
 from app.core.config import Settings
 from app.core.exceptions import (
+    ContextFusionError,
     DepthEstimationError,
     EmptyFileError,
     InvalidImageError,
@@ -22,6 +23,7 @@ from app.core.exceptions import (
     PayloadTooLargeError,
     UnsupportedMediaTypeError,
 )
+from app.modules.context_fusion import ContextFusion
 from app.modules.depth_estimation import (
     DepthEstimationResult,
     DepthEstimator,
@@ -33,6 +35,7 @@ from app.schemas.response import (
     AnalysisResult,
     AnalyzeResponse,
     BoundingBox,
+    ContextFusionResult,
     DepthAnalysis,
     DepthRegionSummary,
     DetectedObject,
@@ -57,11 +60,13 @@ class AnalysisService:
         object_detector: ObjectDetector | None = None,
         text_recognizer: TextRecognizer | None = None,
         depth_estimator: DepthEstimator | None = None,
+        context_fusion: ContextFusion | None = None,
     ) -> None:
         self._settings = settings
         self._object_detector = object_detector or ObjectDetector(settings=settings)
         self._text_recognizer = text_recognizer or TextRecognizer(settings=settings)
         self._depth_estimator = depth_estimator or DepthEstimator(settings=settings)
+        self._context_fusion = context_fusion or ContextFusion(settings=settings)
 
     def preload_models(self) -> None:
         """Optionally warm up all AI modules once at application startup."""
@@ -99,10 +104,23 @@ class AnalysisService:
             raw_objects=raw_objects,
             depth_result=depth_result,
         )
+        context_payload, fusion_status, fusion_ms = self._run_context_fusion(
+            objects=enriched_objects,
+            recognized_text=recognized_text,
+            depth=depth_payload,
+            image_width=metadata.width,
+            image_height=metadata.height,
+            request_id=req_id,
+        )
 
         total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
 
-        statuses = (det_status.status, ocr_status.status, depth_status.status)
+        statuses = (
+            det_status.status,
+            ocr_status.status,
+            depth_status.status,
+            fusion_status.status,
+        )
         if all(s == "success" for s in statuses):
             overall_status = "success"
             message = "Image analyzed successfully."
@@ -131,6 +149,7 @@ class AnalysisService:
                 "depth_estimation_ms": depth_ms,
                 "depth_postprocess_ms": depth_post_ms,
                 "object_depth_association_ms": assoc_ms,
+                "context_fusion_ms": fusion_ms,
                 "total_analysis_ms": total_ms,
             },
         )
@@ -144,12 +163,14 @@ class AnalysisService:
                 objects=enriched_objects,
                 recognized_text=recognized_text,
                 depth=depth_payload,
+                context=context_payload,
                 scene_description=None,
             ),
             module_status=ModuleStatusSummary(
                 object_detection=det_status,
                 ocr=ocr_status,
                 depth_estimation=depth_status,
+                context_fusion=fusion_status,
             ),
             timings_ms=TimingsMetadata(
                 object_detection_ms=det_ms,
@@ -157,6 +178,7 @@ class AnalysisService:
                 depth_estimation_ms=depth_ms,
                 depth_postprocess_ms=depth_post_ms,
                 object_depth_association_ms=assoc_ms,
+                context_fusion_ms=fusion_ms,
                 total_analysis_ms=total_ms,
             ),
         )
@@ -363,6 +385,61 @@ class AnalysisService:
             for item in enriched_dicts
         ]
         return detected_objects, assoc_ms
+
+    def _run_context_fusion(
+        self,
+        *,
+        objects: list[DetectedObject],
+        recognized_text: list[RecognizedText],
+        depth: DepthAnalysis | None,
+        image_width: int,
+        image_height: int,
+        request_id: str,
+    ) -> tuple[ContextFusionResult | None, ModuleExecutionStatus, float | None]:
+        """Run deterministic Phase 4 context fusion with isolated failure handling."""
+        start = time.perf_counter()
+        try:
+            fused_dict = self._context_fusion.fuse(
+                objects=[obj.model_dump() for obj in objects],
+                recognized_text=[item.model_dump() for item in recognized_text],
+                depth=depth.model_dump() if depth is not None else None,
+                image_width=image_width,
+                image_height=image_height,
+            )
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            return (
+                ContextFusionResult.model_validate(fused_dict),
+                ModuleExecutionStatus(status="success", error=None),
+                elapsed_ms,
+            )
+        except ContextFusionError:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.warning(
+                "Context fusion module failed",
+                extra={"request_id": request_id, "context_fusion_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="Context fusion module failed during processing.",
+                ),
+                elapsed_ms,
+            )
+        except Exception:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.exception(
+                "Unexpected error in context fusion module",
+                extra={"request_id": request_id, "context_fusion_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="Context fusion module failed during processing.",
+                ),
+                elapsed_ms,
+            )
 
     def _validate_content_type(self, content_type: str | None, request_id: str) -> None:
         """Ensure the declared HTTP content type is an allowed image type."""

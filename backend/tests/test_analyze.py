@@ -12,7 +12,9 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.core.config import Settings, get_settings
+from app.core.exceptions import ContextFusionError
 from app.main import create_app
+from app.modules.context_fusion import ContextFusion
 from app.modules.depth_estimation import DepthEstimator
 from app.modules.object_detection import ObjectDetector
 from app.modules.ocr import TextRecognizer
@@ -149,6 +151,7 @@ def _build_test_client(
     yolo_model: Any | None = None,
     ocr_engine: Any | None = None,
     depth_model: Any | None = None,
+    context_fusion: ContextFusion | None = None,
     yolo_init_error: Exception | None = None,
     ocr_init_error: Exception | None = None,
     depth_init_error: Exception | None = None,
@@ -177,6 +180,7 @@ def _build_test_client(
         object_detector=ObjectDetector(model_factory=_yolo_factory),
         text_recognizer=TextRecognizer(engine_factory=_ocr_factory),
         depth_estimator=DepthEstimator(pipeline_factory=_depth_factory),
+        context_fusion=context_fusion,
     )
     return TestClient(app)
 
@@ -218,7 +222,10 @@ def test_analyze_valid_jpeg_returns_actual_metadata_and_schema() -> None:
         "object_detection": {"status": "success", "error": None},
         "ocr": {"status": "success", "error": None},
         "depth_estimation": {"status": "success", "error": None},
+        "context_fusion": {"status": "success", "error": None},
     }
+    assert data["analysis"]["context"]["status"] == "success"
+    assert data["timings_ms"]["context_fusion_ms"] >= 0.0
     assert data["timings_ms"]["total_analysis_ms"] >= 0.0
 
 
@@ -399,10 +406,16 @@ def test_analyze_all_three_modules_succeed_with_object_depth_association() -> No
         "object_detection": {"status": "success", "error": None},
         "ocr": {"status": "success", "error": None},
         "depth_estimation": {"status": "success", "error": None},
+        "context_fusion": {"status": "success", "error": None},
     }
+    assert data["analysis"]["context"]["status"] == "success"
+    assert len(data["analysis"]["context"]["objects"]) == 2
+    assert len(data["analysis"]["context"]["relationships"]) >= 1
+    assert len(data["analysis"]["context"]["scene_facts"]) >= 1
     assert data["timings_ms"]["depth_estimation_ms"] >= 0.0
     assert data["timings_ms"]["depth_postprocess_ms"] >= 0.0
     assert data["timings_ms"]["object_depth_association_ms"] >= 0.0
+    assert data["timings_ms"]["context_fusion_ms"] >= 0.0
 
 
 def test_analyze_yolo_failure_while_ocr_and_depth_succeed() -> None:
@@ -511,7 +524,7 @@ def test_analyze_depth_failure_retains_yolo_and_ocr_results() -> None:
 
 
 def test_analyze_all_three_modules_fail_does_not_report_success() -> None:
-    """Verify all three modules failing returns status='error' without crashing."""
+    """Verify all upstream modules failing produces partial_success when fusion succeeds."""
     client = _build_test_client(
         yolo_init_error=OSError("Failed to load weights"),
         ocr_init_error=OSError("Failed to load OCR"),
@@ -528,13 +541,56 @@ def test_analyze_all_three_modules_fail_does_not_report_success() -> None:
     data = response.json()
     AnalyzeResponse.model_validate(data)
 
-    assert data["status"] == "error"
+    assert data["status"] == "partial_success"
     assert data["analysis"]["objects"] == []
     assert data["analysis"]["recognized_text"] == []
     assert data["analysis"]["depth"] is None
+    assert data["analysis"]["context"]["status"] == "success"
     assert data["module_status"]["object_detection"]["status"] == "error"
     assert data["module_status"]["ocr"]["status"] == "error"
     assert data["module_status"]["depth_estimation"]["status"] == "error"
+    assert data["module_status"]["context_fusion"]["status"] == "success"
+
+
+def test_analyze_context_fusion_failure_preserves_upstream_outputs() -> None:
+    """Verify context fusion failure returns partial_success without losing CV/OCR/depth."""
+
+    class _CrashingFusion(ContextFusion):
+        def fuse(self, **kwargs: Any) -> dict[str, Any]:
+            raise ContextFusionError(r"C:\secret\fusion.py error")
+
+    yolo_stub = _StubYOLO(
+        detections=[([10.0, 20.0, 120.0, 200.0], 0.92, 0, "person")]
+    )
+    ocr_stub = _StubPaddleOCR(
+        texts=["EXIT"],
+        scores=[0.98],
+        boxes=[[20, 30, 90, 60]],
+    )
+    client = _build_test_client(
+        yolo_model=yolo_stub,
+        ocr_engine=ocr_stub,
+        context_fusion=_CrashingFusion(),
+    )
+    payload = _make_image_bytes("PNG", 320, 240)
+
+    response = client.post(
+        "/analyze",
+        files={"file": ("scene.png", payload, "image/png")},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    AnalyzeResponse.model_validate(data)
+
+    assert data["status"] == "partial_success"
+    assert len(data["analysis"]["objects"]) == 1
+    assert len(data["analysis"]["recognized_text"]) == 1
+    assert data["analysis"]["depth"]["status"] == "success"
+    assert data["analysis"]["context"] is None
+    assert data["module_status"]["context_fusion"]["status"] == "error"
+    err = data["module_status"]["context_fusion"]["error"]
+    assert err is not None and "C:\\secret" not in err
 
 
 def test_models_are_initialized_once_and_reused_across_requests() -> None:

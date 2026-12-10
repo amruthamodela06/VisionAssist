@@ -81,12 +81,79 @@ class DepthAnalysis(BaseModel):
     summary: DepthRegionSummary
 
 
+class ImagePosition(BaseModel):
+    """Object position within the 2D image frame (not physical user-relative direction)."""
+
+    horizontal: Literal["left", "center", "right"]
+    vertical: Literal["top", "middle", "bottom"]
+
+
+class FusedRelativeDepth(BaseModel):
+    """Relative depth score and category preserved for context fusion."""
+
+    score: float = Field(..., ge=0.0, le=1.0)
+    category: Literal["near", "middle", "far"]
+
+
+class AssociatedTextItem(BaseModel):
+    """OCR text region geometrically associated with a detected object."""
+
+    text: str
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    bounding_box: BoundingBox
+    association_method: Literal["containment", "overlap"]
+    association_confidence: float = Field(..., ge=0.0, le=1.0)
+
+
+class FusedObject(BaseModel):
+    """Structured object representation combining detection, position, depth, and OCR."""
+
+    object_id: str
+    label: str
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    bounding_box: BoundingBox
+    image_position: ImagePosition | None = Field(default=None)
+    relative_depth: FusedRelativeDepth | None = Field(default=None)
+    associated_text: list[AssociatedTextItem] = Field(default_factory=list)
+
+
+class FusedRecognizedText(BaseModel):
+    """OCR text region with optional geometric association to an object."""
+
+    text: str
+    confidence: float = Field(..., ge=0.0, le=1.0)
+    bounding_box: BoundingBox
+    associated_object_id: str | None = Field(default=None)
+    association_method: Literal["containment", "overlap"] | None = Field(default=None)
+    association_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class SpatialRelationship(BaseModel):
+    """Deterministic geometric or relative-depth relationship between two objects."""
+
+    subject_id: str
+    relation: Literal["left_of", "above", "overlapping", "closer_than"]
+    object_id: str
+    evidence: dict[str, float] = Field(default_factory=dict)
+
+
+class ContextFusionResult(BaseModel):
+    """Structured scene context produced by Phase 4 deterministic fusion."""
+
+    status: Literal["success", "error"]
+    objects: list[FusedObject] = Field(default_factory=list)
+    recognized_text: list[FusedRecognizedText] = Field(default_factory=list)
+    relationships: list[SpatialRelationship] = Field(default_factory=list)
+    scene_facts: list[str] = Field(default_factory=list)
+
+
 class AnalysisResult(BaseModel):
-    """Scene analysis payload (Phase 3: YOLO11n + PaddleOCR + Depth Anything V2)."""
+    """Scene analysis payload (Phase 4: includes structured context fusion)."""
 
     objects: list[DetectedObject] = Field(default_factory=list)
     recognized_text: list[RecognizedText] = Field(default_factory=list)
     depth: DepthAnalysis | None = Field(default=None)
+    context: ContextFusionResult | None = Field(default=None)
     scene_description: str | None = Field(default=None)
 
 
@@ -103,6 +170,7 @@ class ModuleStatusSummary(BaseModel):
     object_detection: ModuleExecutionStatus
     ocr: ModuleExecutionStatus
     depth_estimation: ModuleExecutionStatus
+    context_fusion: ModuleExecutionStatus
 
 
 class TimingsMetadata(BaseModel):
@@ -113,6 +181,7 @@ class TimingsMetadata(BaseModel):
     depth_estimation_ms: float | None = Field(default=None, ge=0.0)
     depth_postprocess_ms: float | None = Field(default=None, ge=0.0)
     object_depth_association_ms: float | None = Field(default=None, ge=0.0)
+    context_fusion_ms: float | None = Field(default=None, ge=0.0)
     total_analysis_ms: float = Field(..., ge=0.0)
 
 
