@@ -1,0 +1,46 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: visionassist-backend:phase2
+    container_name: visionassist-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      APP_NAME: ${APP_NAME:-VisionAssist Backend}
+      APP_VERSION: ${APP_VERSION:-0.1.0}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DEBUG: ${DEBUG:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      HOST: 0.0.0.0
+      PORT: 8000
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-10}
+      YOLO_MODEL_PATH: ${YOLO_MODEL_PATH:-/models/yolo11n.pt}
+      YOLO_CONFIDENCE_THRESHOLD: ${YOLO_CONFIDENCE_THRESHOLD:-0.25}
+      YOLO_DEVICE: cpu
+      OCR_LANGUAGE: ${OCR_LANGUAGE:-en}
+      OCR_DEVICE: cpu
+      OCR_ENABLE_MKLDNN: ${OCR_ENABLE_MKLDNN:-false}
+      OCR_USE_DOC_ORIENTATION_CLASSIFY: ${OCR_USE_DOC_ORIENTATION_CLASSIFY:-false}
+      OCR_USE_DOC_UNWARPING: ${OCR_USE_DOC_UNWARPING:-false}
+      OCR_USE_TEXTLINE_ORIENTATION: ${OCR_USE_TEXTLINE_ORIENTATION:-false}
+      OCR_MIN_CONFIDENCE: ${OCR_MIN_CONFIDENCE:-0.0}
+      EAGER_LOAD_MODELS: ${EAGER_LOAD_MODELS:-false}
+      PADDLE_PDX_CACHE_HOME: /root/.paddlex
+      YOLO_CONFIG_DIR: /tmp/ultralytics
+    volumes:
+      - yolo_models:/models
+      - paddle_cache:/root/.paddlex
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  yolo_models:
+  paddle_cache:

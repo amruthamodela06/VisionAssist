@@ -1,0 +1,35 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local secrets and environment files (keep .env outside the image)
+.env
+.env.*
+!.env.example
+
+# Model weights (persisted via Docker volumes, never baked into image)
+*.pt
+*.pth
+*.onnx
+*.pdmodel
+*.pdiparams
+
+# Outputs, IDE, and Git metadata
+outputs/*
+!outputs/.gitkeep
+.git/
+.gitignore
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
