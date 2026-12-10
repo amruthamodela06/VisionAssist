@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -32,12 +32,20 @@ class BoundingBox(BaseModel):
     y2: int = Field(..., ge=0, examples=[300])
 
 
+class RelativeDepthEstimate(BaseModel):
+    """Normalized relative depth estimate for a detected object (not physical metres)."""
+
+    value: float = Field(..., ge=0.0, le=1.0, examples=[0.72])
+    category: Literal["near", "middle", "far"] = Field(..., examples=["near"])
+
+
 class DetectedObject(BaseModel):
-    """Single object detected by YOLO11n."""
+    """Single object detected by YOLO11n with optional Phase 3 relative depth."""
 
     label: str = Field(..., examples=["person"])
     confidence: float = Field(..., ge=0.0, le=1.0, examples=[0.94])
     bounding_box: BoundingBox
+    relative_depth: RelativeDepthEstimate | None = Field(default=None)
 
 
 class RecognizedText(BaseModel):
@@ -48,12 +56,37 @@ class RecognizedText(BaseModel):
     bounding_box: BoundingBox
 
 
+class RelativeDepthRange(BaseModel):
+    """Normalized relative depth range for the image."""
+
+    minimum: float = Field(..., ge=0.0, le=1.0, examples=[0.0])
+    maximum: float = Field(..., ge=0.0, le=1.0, examples=[1.0])
+
+
+class DepthRegionSummary(BaseModel):
+    """Distribution of near, middle, and far pixels across the normalized depth map."""
+
+    near_region_ratio: float = Field(..., ge=0.0, le=1.0, examples=[0.25])
+    middle_region_ratio: float = Field(..., ge=0.0, le=1.0, examples=[0.4])
+    far_region_ratio: float = Field(..., ge=0.0, le=1.0, examples=[0.35])
+
+
+class DepthAnalysis(BaseModel):
+    """Compact depth metadata returned in API responses (raw array omitted)."""
+
+    status: Literal["success", "error"]
+    width: int = Field(..., ge=1)
+    height: int = Field(..., ge=1)
+    relative_depth_range: RelativeDepthRange
+    summary: DepthRegionSummary
+
+
 class AnalysisResult(BaseModel):
-    """Scene analysis payload (Phase 2: object detection and OCR populated)."""
+    """Scene analysis payload (Phase 3: YOLO11n + PaddleOCR + Depth Anything V2)."""
 
     objects: list[DetectedObject] = Field(default_factory=list)
     recognized_text: list[RecognizedText] = Field(default_factory=list)
-    depth: dict[str, Any] | None = Field(default=None)
+    depth: DepthAnalysis | None = Field(default=None)
     scene_description: str | None = Field(default=None)
 
 
@@ -69,6 +102,7 @@ class ModuleStatusSummary(BaseModel):
 
     object_detection: ModuleExecutionStatus
     ocr: ModuleExecutionStatus
+    depth_estimation: ModuleExecutionStatus
 
 
 class TimingsMetadata(BaseModel):
@@ -76,6 +110,9 @@ class TimingsMetadata(BaseModel):
 
     object_detection_ms: float | None = Field(default=None, ge=0.0)
     ocr_ms: float | None = Field(default=None, ge=0.0)
+    depth_estimation_ms: float | None = Field(default=None, ge=0.0)
+    depth_postprocess_ms: float | None = Field(default=None, ge=0.0)
+    object_depth_association_ms: float | None = Field(default=None, ge=0.0)
     total_analysis_ms: float = Field(..., ge=0.0)
 
 

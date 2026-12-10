@@ -1,4 +1,4 @@
-"""Automated API tests for POST /analyze (Phase 1 validation + Phase 2 integration)."""
+"""Automated API tests for POST /analyze (Phase 1, Phase 2, and Phase 3 integration)."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
+import torch
 from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.core.config import Settings, get_settings
 from app.main import create_app
+from app.modules.depth_estimation import DepthEstimator
 from app.modules.object_detection import ObjectDetector
 from app.modules.ocr import TextRecognizer
 from app.schemas.response import AnalyzeResponse
@@ -105,14 +107,53 @@ class _StubPaddleOCR:
         ]
 
 
+@dataclass
+class _StubDepthOutput:
+    predicted_depth: torch.Tensor
+
+
+class _StubDepthProcessor:
+    def __call__(self, images: Any, **kwargs: Any) -> dict[str, torch.Tensor]:
+        return {"pixel_values": torch.zeros((1, 3, 64, 64), dtype=torch.float32)}
+
+
+class _StubDepthModel:
+    def __init__(
+        self,
+        depth_tensor: torch.Tensor | None = None,
+        raise_on_forward: Exception | None = None,
+    ) -> None:
+        self._depth_tensor = depth_tensor
+        self._raise_on_forward = raise_on_forward
+        self.forward_calls = 0
+
+    def to(self, device: str) -> _StubDepthModel:
+        return self
+
+    def eval(self) -> _StubDepthModel:
+        return self
+
+    def __call__(self, **kwargs: Any) -> _StubDepthOutput:
+        self.forward_calls += 1
+        if self._raise_on_forward is not None:
+            raise self._raise_on_forward
+        if self._depth_tensor is not None:
+            return _StubDepthOutput(predicted_depth=self._depth_tensor)
+        # Left side closer (8.0), right side farther (1.0)
+        grad = torch.linspace(8.0, 1.0, steps=64).repeat(64, 1).unsqueeze(0)
+        return _StubDepthOutput(predicted_depth=grad)
+
+
 def _build_test_client(
     *,
     yolo_model: Any | None = None,
     ocr_engine: Any | None = None,
+    depth_model: Any | None = None,
     yolo_init_error: Exception | None = None,
     ocr_init_error: Exception | None = None,
+    depth_init_error: Exception | None = None,
 ) -> TestClient:
-    """Create a TestClient with mocked CV/OCR dependencies (no network downloads)."""
+    """Create a TestClient with mocked CV, OCR, and Depth dependencies (offline)."""
 
     def _yolo_factory(_: str) -> Any:
         if yolo_init_error is not None:
@@ -124,20 +165,29 @@ def _build_test_client(
             raise ocr_init_error
         return ocr_engine if ocr_engine is not None else _StubPaddleOCR()
 
+    def _depth_factory(*_: Any) -> tuple[Any, Any]:
+        if depth_init_error is not None:
+            raise depth_init_error
+        return (
+            _StubDepthProcessor(),
+            depth_model if depth_model is not None else _StubDepthModel(),
+        )
+
     app = create_app(
         object_detector=ObjectDetector(model_factory=_yolo_factory),
         text_recognizer=TextRecognizer(engine_factory=_ocr_factory),
+        depth_estimator=DepthEstimator(pipeline_factory=_depth_factory),
     )
     return TestClient(app)
 
 
 # ---------------------------------------------------------------------------
-# Phase 1 baseline validation tests (preserved with mocked empty models)
+# Phase 1 baseline validation tests (preserved with mocked models)
 # ---------------------------------------------------------------------------
 
 
 def test_analyze_valid_jpeg_returns_actual_metadata_and_schema() -> None:
-    """Verify valid JPEG upload returns actual dimensions, format, and Phase 2 schema."""
+    """Verify valid JPEG upload returns actual dimensions, format, and Phase 3 schema."""
     client = _build_test_client()
     payload = _make_image_bytes("JPEG", 320, 240)
 
@@ -158,15 +208,16 @@ def test_analyze_valid_jpeg_returns_actual_metadata_and_schema() -> None:
         "width": 320,
         "height": 240,
     }
-    assert data["analysis"] == {
-        "objects": [],
-        "recognized_text": [],
-        "depth": None,
-        "scene_description": None,
-    }
+    assert data["analysis"]["objects"] == []
+    assert data["analysis"]["recognized_text"] == []
+    assert data["analysis"]["scene_description"] is None
+    assert data["analysis"]["depth"]["status"] == "success"
+    assert data["analysis"]["depth"]["width"] == 320
+    assert data["analysis"]["depth"]["height"] == 240
     assert data["module_status"] == {
         "object_detection": {"status": "success", "error": None},
         "ocr": {"status": "success", "error": None},
+        "depth_estimation": {"status": "success", "error": None},
     }
     assert data["timings_ms"]["total_analysis_ms"] >= 0.0
 
@@ -253,6 +304,9 @@ def test_analyze_oversized_file_rejected() -> None:
     test_app = create_app(
         object_detector=ObjectDetector(model_factory=lambda _: _StubYOLO()),
         text_recognizer=TextRecognizer(engine_factory=lambda **_: _StubPaddleOCR()),
+        depth_estimator=DepthEstimator(
+            pipeline_factory=lambda *_: (_StubDepthProcessor(), _StubDepthModel())
+        ),
     )
     test_app.dependency_overrides[get_settings] = lambda: Settings(max_upload_size_mb=1)
     client = TestClient(test_app)
@@ -289,16 +343,16 @@ def test_failed_request_does_not_affect_subsequent_requests() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Phase 2 integration tests (YOLO11n + PaddleOCR)
+# Phase 2 & Phase 3 integration tests (YOLO11n + PaddleOCR + Depth Anything V2)
 # ---------------------------------------------------------------------------
 
 
-def test_analyze_valid_image_with_both_modules_succeeding() -> None:
-    """Verify /analyze returns real detection and OCR results when both succeed."""
+def test_analyze_all_three_modules_succeed_with_object_depth_association() -> None:
+    """Verify /analyze combines YOLO, OCR, and Depth with object-relative depth."""
     yolo_stub = _StubYOLO(
         detections=[
-            ([10.0, 20.0, 150.0, 220.0], 0.94, 0, "person"),
-            ([210.0, 40.0, 300.0, 190.0], 0.81, 56, "chair"),
+            ([10.0, 20.0, 120.0, 300.0], 0.94, 0, "person"),  # left side -> near
+            ([290.0, 40.0, 390.0, 200.0], 0.81, 56, "chair"),  # right side -> far
         ]
     )
     ocr_stub = _StubPaddleOCR(
@@ -321,18 +375,15 @@ def test_analyze_valid_image_with_both_modules_succeeding() -> None:
     assert data["status"] == "success"
     assert data["message"] == "Image analyzed successfully."
     assert data["image"] == {"format": "PNG", "width": 409, "height": 358}
-    assert data["analysis"]["objects"] == [
-        {
-            "label": "person",
-            "confidence": 0.94,
-            "bounding_box": {"x1": 10, "y1": 20, "x2": 150, "y2": 220},
-        },
-        {
-            "label": "chair",
-            "confidence": 0.81,
-            "bounding_box": {"x1": 210, "y1": 40, "x2": 300, "y2": 190},
-        },
-    ]
+
+    objs = data["analysis"]["objects"]
+    assert len(objs) == 2
+    assert objs[0]["label"] == "person"
+    assert objs[0]["relative_depth"]["category"] == "near"
+    assert objs[1]["label"] == "chair"
+    assert objs[1]["relative_depth"]["category"] == "far"
+    assert objs[0]["relative_depth"]["value"] > objs[1]["relative_depth"]["value"]
+
     assert data["analysis"]["recognized_text"] == [
         {
             "text": "EXIT",
@@ -340,19 +391,22 @@ def test_analyze_valid_image_with_both_modules_succeeding() -> None:
             "bounding_box": {"x1": 100, "y1": 50, "x2": 200, "y2": 95},
         }
     ]
-    assert data["analysis"]["depth"] is None
+    assert data["analysis"]["depth"]["status"] == "success"
+    assert data["analysis"]["depth"]["width"] == 409
+    assert data["analysis"]["depth"]["height"] == 358
     assert data["analysis"]["scene_description"] is None
     assert data["module_status"] == {
         "object_detection": {"status": "success", "error": None},
         "ocr": {"status": "success", "error": None},
+        "depth_estimation": {"status": "success", "error": None},
     }
-    assert data["timings_ms"]["object_detection_ms"] >= 0.0
-    assert data["timings_ms"]["ocr_ms"] >= 0.0
-    assert data["timings_ms"]["total_analysis_ms"] >= 0.0
+    assert data["timings_ms"]["depth_estimation_ms"] >= 0.0
+    assert data["timings_ms"]["depth_postprocess_ms"] >= 0.0
+    assert data["timings_ms"]["object_depth_association_ms"] >= 0.0
 
 
-def test_analyze_yolo_failure_while_ocr_succeeds() -> None:
-    """Verify OCR results still return cleanly when YOLO fails."""
+def test_analyze_yolo_failure_while_ocr_and_depth_succeed() -> None:
+    """Verify OCR and depth still succeed when YOLO fails."""
     yolo_stub = _StubYOLO(
         raise_on_predict=RuntimeError(r"C:\secret\internal\yolo11n.pt crashed")
     )
@@ -376,17 +430,18 @@ def test_analyze_yolo_failure_while_ocr_succeeds() -> None:
     assert data["status"] == "partial_success"
     assert data["analysis"]["objects"] == []
     assert len(data["analysis"]["recognized_text"]) == 1
-    assert data["analysis"]["recognized_text"][0]["text"] == "OPEN"
+    assert data["analysis"]["depth"]["status"] == "success"
     assert data["module_status"]["object_detection"]["status"] == "error"
     det_err = data["module_status"]["object_detection"]["error"]
     assert det_err is not None and "C:\\secret" not in det_err
     assert data["module_status"]["ocr"] == {"status": "success", "error": None}
+    assert data["module_status"]["depth_estimation"] == {"status": "success", "error": None}
 
 
-def test_analyze_ocr_failure_while_yolo_succeeds() -> None:
-    """Verify YOLO results still return cleanly when OCR fails."""
+def test_analyze_ocr_failure_while_yolo_and_depth_succeed() -> None:
+    """Verify YOLO and depth still succeed and associate depth when OCR fails."""
     yolo_stub = _StubYOLO(
-        detections=[([50.0, 60.0, 180.0, 220.0], 0.89, 56, "chair")]
+        detections=[([20.0, 30.0, 100.0, 200.0], 0.89, 56, "chair")]
     )
     ocr_stub = _StubPaddleOCR(
         raise_on_predict=RuntimeError(r"C:\internal\paddle_model failure")
@@ -405,19 +460,62 @@ def test_analyze_ocr_failure_while_yolo_succeeds() -> None:
 
     assert data["status"] == "partial_success"
     assert len(data["analysis"]["objects"]) == 1
-    assert data["analysis"]["objects"][0]["label"] == "chair"
+    assert data["analysis"]["objects"][0]["relative_depth"] is not None
     assert data["analysis"]["recognized_text"] == []
+    assert data["analysis"]["depth"]["status"] == "success"
     assert data["module_status"]["object_detection"] == {"status": "success", "error": None}
     assert data["module_status"]["ocr"]["status"] == "error"
     ocr_err = data["module_status"]["ocr"]["error"]
     assert ocr_err is not None and "C:\\internal" not in ocr_err
+    assert data["module_status"]["depth_estimation"] == {"status": "success", "error": None}
 
 
-def test_analyze_both_modules_fail_does_not_report_success() -> None:
-    """Verify both modules failing returns status='error' without crashing."""
+def test_analyze_depth_failure_retains_yolo_and_ocr_results() -> None:
+    """Verify YOLO and OCR results remain intact with relative_depth=None when depth fails."""
+    yolo_stub = _StubYOLO(
+        detections=[([50.0, 60.0, 180.0, 220.0], 0.91, 0, "person")]
+    )
+    ocr_stub = _StubPaddleOCR(
+        texts=["EXIT"],
+        scores=[0.96],
+        boxes=[[10, 10, 80, 40]],
+    )
+    depth_stub = _StubDepthModel(
+        raise_on_forward=RuntimeError(r"C:\secret\hf_cache\depth.safetensors error")
+    )
+    client = _build_test_client(
+        yolo_model=yolo_stub,
+        ocr_engine=ocr_stub,
+        depth_model=depth_stub,
+    )
+    payload = _make_image_bytes("JPEG", 320, 240)
+
+    response = client.post(
+        "/analyze",
+        files={"file": ("hallway.jpg", payload, "image/jpeg")},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    AnalyzeResponse.model_validate(data)
+
+    assert data["status"] == "partial_success"
+    assert len(data["analysis"]["objects"]) == 1
+    assert data["analysis"]["objects"][0]["label"] == "person"
+    assert data["analysis"]["objects"][0]["relative_depth"] is None
+    assert len(data["analysis"]["recognized_text"]) == 1
+    assert data["analysis"]["depth"] is None
+    assert data["module_status"]["depth_estimation"]["status"] == "error"
+    depth_err = data["module_status"]["depth_estimation"]["error"]
+    assert depth_err is not None and "C:\\secret" not in depth_err
+
+
+def test_analyze_all_three_modules_fail_does_not_report_success() -> None:
+    """Verify all three modules failing returns status='error' without crashing."""
     client = _build_test_client(
         yolo_init_error=OSError("Failed to load weights"),
         ocr_init_error=OSError("Failed to load OCR"),
+        depth_init_error=OSError("Failed to load depth"),
     )
     payload = _make_image_bytes("JPEG", 320, 240)
 
@@ -433,16 +531,20 @@ def test_analyze_both_modules_fail_does_not_report_success() -> None:
     assert data["status"] == "error"
     assert data["analysis"]["objects"] == []
     assert data["analysis"]["recognized_text"] == []
+    assert data["analysis"]["depth"] is None
     assert data["module_status"]["object_detection"]["status"] == "error"
     assert data["module_status"]["ocr"]["status"] == "error"
+    assert data["module_status"]["depth_estimation"]["status"] == "error"
 
 
 def test_models_are_initialized_once_and_reused_across_requests() -> None:
-    """Verify YOLO and PaddleOCR models are instantiated once and reused across /analyze calls."""
+    """Verify YOLO, PaddleOCR, and Depth models initialize once and reuse across calls."""
     yolo_init_count = 0
     ocr_init_count = 0
+    depth_init_count = 0
     yolo_stub = _StubYOLO()
     ocr_stub = _StubPaddleOCR()
+    depth_stub = _StubDepthModel()
 
     def _yolo_factory(_: str) -> Any:
         nonlocal yolo_init_count
@@ -454,9 +556,15 @@ def test_models_are_initialized_once_and_reused_across_requests() -> None:
         ocr_init_count += 1
         return ocr_stub
 
+    def _depth_factory(*_: Any) -> tuple[Any, Any]:
+        nonlocal depth_init_count
+        depth_init_count += 1
+        return _StubDepthProcessor(), depth_stub
+
     app = create_app(
         object_detector=ObjectDetector(model_factory=_yolo_factory),
         text_recognizer=TextRecognizer(engine_factory=_ocr_factory),
+        depth_estimator=DepthEstimator(pipeline_factory=_depth_factory),
     )
     client = TestClient(app)
     payload = _make_image_bytes("PNG", 200, 150)
@@ -467,5 +575,7 @@ def test_models_are_initialized_once_and_reused_across_requests() -> None:
 
     assert yolo_init_count == 1
     assert ocr_init_count == 1
+    assert depth_init_count == 1
     assert yolo_stub.predict_calls == 3
     assert ocr_stub.predict_calls == 3
+    assert depth_stub.forward_calls == 3

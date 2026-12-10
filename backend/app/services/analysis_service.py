@@ -1,4 +1,4 @@
-"""Image validation and Phase 2 sequential analysis orchestration service."""
+"""Image validation and Phase 3 sequential analysis orchestration service."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import io
 import logging
 import time
 import uuid
+from typing import Any
 
 import cv2
 import numpy as np
@@ -13,6 +14,7 @@ from PIL import Image, UnidentifiedImageError
 
 from app.core.config import Settings
 from app.core.exceptions import (
+    DepthEstimationError,
     EmptyFileError,
     InvalidImageError,
     ObjectDetectionError,
@@ -20,17 +22,26 @@ from app.core.exceptions import (
     PayloadTooLargeError,
     UnsupportedMediaTypeError,
 )
+from app.modules.depth_estimation import (
+    DepthEstimationResult,
+    DepthEstimator,
+    associate_objects_with_depth,
+)
 from app.modules.object_detection import ObjectDetector
 from app.modules.ocr import TextRecognizer
 from app.schemas.response import (
     AnalysisResult,
     AnalyzeResponse,
     BoundingBox,
+    DepthAnalysis,
+    DepthRegionSummary,
     DetectedObject,
     ImageMetadata,
     ModuleExecutionStatus,
     ModuleStatusSummary,
     RecognizedText,
+    RelativeDepthEstimate,
+    RelativeDepthRange,
     TimingsMetadata,
 )
 
@@ -45,16 +56,19 @@ class AnalysisService:
         settings: Settings,
         object_detector: ObjectDetector | None = None,
         text_recognizer: TextRecognizer | None = None,
+        depth_estimator: DepthEstimator | None = None,
     ) -> None:
         self._settings = settings
         self._object_detector = object_detector or ObjectDetector(settings=settings)
         self._text_recognizer = text_recognizer or TextRecognizer(settings=settings)
+        self._depth_estimator = depth_estimator or DepthEstimator(settings=settings)
 
     def preload_models(self) -> None:
-        """Optionally warm up both AI modules once at application startup."""
+        """Optionally warm up all AI modules once at application startup."""
         for name, loader in (
             ("object_detection", self._object_detector.load_model),
             ("ocr", self._text_recognizer.load_model),
+            ("depth_estimation", self._depth_estimator.load_model),
         ):
             try:
                 loader()
@@ -67,7 +81,7 @@ class AnalysisService:
         content_type: str | None,
         request_id: str | None = None,
     ) -> AnalyzeResponse:
-        """Validate an uploaded image and sequentially run YOLO11n and PaddleOCR."""
+        """Validate an uploaded image and sequentially run YOLO, OCR, and Depth."""
         req_id = request_id or uuid.uuid4().hex
         total_start = time.perf_counter()
 
@@ -75,24 +89,33 @@ class AnalysisService:
         self._validate_size(image_bytes, req_id)
         metadata, decoded_bgr = self._decode_and_validate_image(image_bytes, req_id)
 
-        detected_objects, det_status, det_ms = self._run_object_detection(
-            decoded_bgr, req_id
-        )
+        raw_objects, det_status, det_ms = self._run_object_detection(decoded_bgr, req_id)
         recognized_text, ocr_status, ocr_ms = self._run_ocr(decoded_bgr, req_id)
+        depth_result, depth_payload, depth_status, depth_ms, depth_post_ms = (
+            self._run_depth_estimation(decoded_bgr, req_id)
+        )
+
+        enriched_objects, assoc_ms = self._associate_depth(
+            raw_objects=raw_objects,
+            depth_result=depth_result,
+        )
 
         total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
 
-        if det_status.status == "success" and ocr_status.status == "success":
+        statuses = (det_status.status, ocr_status.status, depth_status.status)
+        if all(s == "success" for s in statuses):
             overall_status = "success"
             message = "Image analyzed successfully."
-        elif det_status.status == "error" and ocr_status.status == "error":
+        elif all(s == "error" for s in statuses):
             overall_status = "error"
             message = (
-                "Image analysis failed; both object detection and OCR modules encountered errors."
+                "Image analysis failed; all AI modules encountered errors."
             )
         else:
             overall_status = "partial_success"
-            message = "Image analyzed with partial results; one AI module failed."
+            message = (
+                "Image analyzed with partial results; one or more AI modules failed."
+            )
 
         logger.info(
             "Image analysis completed",
@@ -101,10 +124,13 @@ class AnalysisService:
                 "image_format": metadata.format,
                 "width": metadata.width,
                 "height": metadata.height,
-                "object_count": len(detected_objects),
+                "object_count": len(enriched_objects),
                 "text_count": len(recognized_text),
                 "object_detection_ms": det_ms,
                 "ocr_ms": ocr_ms,
+                "depth_estimation_ms": depth_ms,
+                "depth_postprocess_ms": depth_post_ms,
+                "object_depth_association_ms": assoc_ms,
                 "total_analysis_ms": total_ms,
             },
         )
@@ -115,18 +141,22 @@ class AnalysisService:
             message=message,
             image=metadata,
             analysis=AnalysisResult(
-                objects=detected_objects,
+                objects=enriched_objects,
                 recognized_text=recognized_text,
-                depth=None,
+                depth=depth_payload,
                 scene_description=None,
             ),
             module_status=ModuleStatusSummary(
                 object_detection=det_status,
                 ocr=ocr_status,
+                depth_estimation=depth_status,
             ),
             timings_ms=TimingsMetadata(
                 object_detection_ms=det_ms,
                 ocr_ms=ocr_ms,
+                depth_estimation_ms=depth_ms,
+                depth_postprocess_ms=depth_post_ms,
+                object_depth_association_ms=assoc_ms,
                 total_analysis_ms=total_ms,
             ),
         )
@@ -135,21 +165,13 @@ class AnalysisService:
         self,
         image_bgr: np.ndarray,
         request_id: str,
-    ) -> tuple[list[DetectedObject], ModuleExecutionStatus, float | None]:
+    ) -> tuple[list[dict[str, Any]], ModuleExecutionStatus, float | None]:
         """Run YOLO11n object detection with isolated failure handling."""
         start = time.perf_counter()
         try:
             raw_detections = self._object_detector.detect(image_bgr)
             elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
-            objects = [
-                DetectedObject(
-                    label=item["label"],
-                    confidence=item["confidence"],
-                    bounding_box=BoundingBox(**item["bounding_box"]),
-                )
-                for item in raw_detections
-            ]
-            return objects, ModuleExecutionStatus(status="success", error=None), elapsed_ms
+            return raw_detections, ModuleExecutionStatus(status="success", error=None), elapsed_ms
         except ObjectDetectionError:
             elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
             logger.warning(
@@ -226,6 +248,121 @@ class AnalysisService:
                 ),
                 elapsed_ms,
             )
+
+    def _run_depth_estimation(
+        self,
+        image_bgr: np.ndarray,
+        request_id: str,
+    ) -> tuple[
+        DepthEstimationResult | None,
+        DepthAnalysis | None,
+        ModuleExecutionStatus,
+        float | None,
+        float | None,
+    ]:
+        """Run Depth Anything V2 Small with isolated failure handling."""
+        start = time.perf_counter()
+        try:
+            result = self._depth_estimator.estimate(image_bgr)
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            depth_payload = DepthAnalysis(
+                status="success",
+                width=result.width,
+                height=result.height,
+                relative_depth_range=RelativeDepthRange(
+                    minimum=result.minimum,
+                    maximum=result.maximum,
+                ),
+                summary=DepthRegionSummary(**result.summary),
+            )
+            return (
+                result,
+                depth_payload,
+                ModuleExecutionStatus(status="success", error=None),
+                elapsed_ms,
+                result.postprocess_time_ms,
+            )
+        except DepthEstimationError:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.warning(
+                "Depth estimation module failed",
+                extra={"request_id": request_id, "depth_estimation_ms": elapsed_ms},
+            )
+            return (
+                None,
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="Depth estimation module failed during processing.",
+                ),
+                elapsed_ms,
+                None,
+            )
+        except Exception:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.exception(
+                "Unexpected error in depth estimation module",
+                extra={"request_id": request_id, "depth_estimation_ms": elapsed_ms},
+            )
+            return (
+                None,
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="Depth estimation module failed during processing.",
+                ),
+                elapsed_ms,
+                None,
+            )
+
+    def _associate_depth(
+        self,
+        *,
+        raw_objects: list[dict[str, Any]],
+        depth_result: DepthEstimationResult | None,
+    ) -> tuple[list[DetectedObject], float | None]:
+        """Associate normalized relative depth estimates with YOLO objects."""
+        if not raw_objects:
+            return [], 0.0 if depth_result is not None else None
+
+        if depth_result is None:
+            return (
+                [
+                    DetectedObject(
+                        label=item["label"],
+                        confidence=item["confidence"],
+                        bounding_box=BoundingBox(**item["bounding_box"]),
+                        relative_depth=None,
+                    )
+                    for item in raw_objects
+                ],
+                None,
+            )
+
+        start = time.perf_counter()
+        enriched_dicts = associate_objects_with_depth(
+            raw_objects,
+            depth_result.normalized_depth_map,
+            central_fraction=self._settings.depth_box_central_fraction,
+            near_threshold=self._settings.depth_near_threshold,
+            middle_threshold=self._settings.depth_middle_threshold,
+        )
+        assoc_ms = round((time.perf_counter() - start) * 1000.0, 2)
+
+        detected_objects = [
+            DetectedObject(
+                label=item["label"],
+                confidence=item["confidence"],
+                bounding_box=BoundingBox(**item["bounding_box"]),
+                relative_depth=(
+                    RelativeDepthEstimate(**item["relative_depth"])
+                    if item.get("relative_depth") is not None
+                    else None
+                ),
+            )
+            for item in enriched_dicts
+        ]
+        return detected_objects, assoc_ms
 
     def _validate_content_type(self, content_type: str | None, request_id: str) -> None:
         """Ensure the declared HTTP content type is an allowed image type."""
