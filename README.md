@@ -2,7 +2,7 @@
 
 An AI-powered real-time scene understanding and voice assistance system for visually impaired individuals.
 
-> **Current Stage:** Phase 3 — Monocular Depth Estimation (`depth-anything/Depth-Anything-V2-Small-hf`) integrated alongside YOLO11n and PaddleOCR on CPU. Context fusion, VLM scene description, and the Flutter Android app will be implemented in subsequent phases.
+> **Current Stage:** Phase 4 — Deterministic Context Fusion (`ContextFusion`) integrated alongside YOLO11n, PaddleOCR, and Depth Anything V2 Small on CPU. Hosted VLM scene description and the Flutter Android app will be implemented in subsequent phases.
 
 ---
 
@@ -28,7 +28,7 @@ VisionAssist/
 │   │   │   ├── object_detection.py   # Phase 2: YOLO11n (CPU)
 │   │   │   ├── ocr.py                # Phase 2: PaddleOCR 3.x (CPU)
 │   │   │   ├── depth_estimation.py   # Phase 3: Depth Anything V2 Small (CPU)
-│   │   │   ├── context_fusion.py     # Phase 4 placeholder
+│   │   │   ├── context_fusion.py     # Phase 4: Deterministic Context Fusion
 │   │   │   └── vlm.py                # Phase 5 placeholder
 │   │   ├── services/
 │   │   │   ├── __init__.py
@@ -41,7 +41,8 @@ VisionAssist/
 │   │   ├── test_analyze.py
 │   │   ├── test_object_detection.py
 │   │   ├── test_ocr.py
-│   │   └── test_depth_estimation.py
+│   │   ├── test_depth_estimation.py
+│   │   └── test_context_fusion.py
 │   ├── outputs/
 │   │   └── .gitkeep
 │   ├── .env.example
@@ -119,6 +120,8 @@ Key settings in `backend/.env.example`:
 - `DEPTH_NEAR_THRESHOLD=0.65`, `DEPTH_MIDDLE_THRESHOLD=0.35`
 - `DEPTH_BOX_CENTRAL_FRACTION=0.6` (central box crop for object-depth median)
 - `DEPTH_DEBUG_VISUALIZATION=false` (never saves depth images unless explicitly enabled)
+- `FUSION_OCR_CONTAINMENT_THRESHOLD=0.5`, `FUSION_OCR_IOU_THRESHOLD=0.15` (OCR-to-object geometric association thresholds)
+- `FUSION_SPATIAL_GAP_RATIO=0.05`, `FUSION_DEPTH_DIFF_THRESHOLD=0.1` (pairwise spatial and relative-depth relationship thresholds)
 
 ---
 

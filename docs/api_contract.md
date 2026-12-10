@@ -1,4 +1,4 @@
-# VisionAssist API Contract (Phase 3)
+# VisionAssist API Contract (Phase 4)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -24,7 +24,7 @@ Verify that the backend service is running.
 
 ## 2. `POST /analyze`
 
-Upload an image for validation, YOLO11n object detection, PaddleOCR text recognition, and Depth Anything V2 Small relative depth estimation on CPU. `scene_description` remains `null` until Phase 5.
+Upload an image for validation, YOLO11n object detection, PaddleOCR text recognition, Depth Anything V2 Small relative depth estimation, and Phase 4 deterministic context fusion (`analysis.context`). `scene_description` remains `null` until Phase 5.
 
 > **Important:** `relative_depth` values are normalized relative scores in `[0.0, 1.0]` (`1.0` = nearest, `0.0` = farthest within that single image), **not** physical distances in metres or centimetres.
 
@@ -105,6 +105,26 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
         "far_region_ratio": 0.4602
       }
     },
+    "context": {
+      "status": "success",
+      "objects": [
+        {
+          "object_id": "object_1",
+          "label": "bus",
+          "confidence": 0.9402,
+          "bounding_box": { "x1": 4, "y1": 229, "x2": 796, "y2": 728 },
+          "image_position": { "horizontal": "center", "vertical": "middle" },
+          "relative_depth": { "score": 0.3614, "category": "middle" },
+          "associated_text": []
+        }
+      ],
+      "recognized_text": [],
+      "relationships": [],
+      "scene_facts": [
+        "1 bus detection is present.",
+        "object_1 (bus) is located in the middle center of the image frame."
+      ]
+    },
     "scene_description": null
   },
   "module_status": {
@@ -119,6 +139,10 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
     "depth_estimation": {
       "status": "success",
       "error": null
+    },
+    "context_fusion": {
+      "status": "success",
+      "error": null
     }
   },
   "timings_ms": {
@@ -127,6 +151,7 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
     "depth_estimation_ms": 1480.67,
     "depth_postprocess_ms": 19.59,
     "object_depth_association_ms": 2.62,
+    "context_fusion_ms": 0.45,
     "total_analysis_ms": 11430.11
   }
 }
