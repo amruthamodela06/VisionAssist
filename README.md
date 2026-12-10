@@ -11,6 +11,8 @@ An AI-powered real-time scene understanding and voice assistance system for visu
 ```text
 VisionAssist/
 ├── backend/
+│   ├── Dockerfile
+│   ├── .dockerignore
 │   ├── app/
 │   │   ├── __init__.py
 │   │   ├── main.py
@@ -54,6 +56,7 @@ VisionAssist/
 ├── docs/
 │   ├── architecture.md
 │   └── api_contract.md
+├── docker-compose.yml
 ├── README.md
 └── .gitignore
 ```
@@ -120,7 +123,88 @@ Model weights are **not** committed to Git (`.gitignore` excludes `models/*` and
 
 ---
 
-## Starting the Backend
+## Running with Docker (Windows Docker Desktop, CPU-Only)
+
+VisionAssist includes a CPU-only Linux container setup (`python:3.11-slim-bookworm`) via [backend/Dockerfile](backend/Dockerfile) and [docker-compose.yml](docker-compose.yml). No NVIDIA GPU or CUDA runtime is required.
+
+### Docker Prerequisites
+
+- [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/) installed and running with the **WSL 2 Linux container** backend enabled (`wsl --install` if WSL is not yet installed on Windows).
+- Port `8000` available on `127.0.0.1`.
+- Internet access on the first `/analyze` request so YOLO11n and PaddleOCR can download their pretrained CPU weights into the persistent Docker volumes.
+
+### Docker Commands (Windows PowerShell)
+
+From the repository root (`VisionAssist\`):
+
+1. **Build the image:**
+
+   ```powershell
+   docker compose build
+   ```
+
+2. **Start the container (detached):**
+
+   ```powershell
+   docker compose up -d
+   ```
+
+   *(Optional: if you created `backend\.env` from `backend\.env.example`, pass `--env-file backend\.env`:)*
+
+   ```powershell
+   docker compose --env-file backend\.env up -d --build
+   ```
+
+3. **View container status and logs:**
+
+   ```powershell
+   docker compose ps
+   docker compose logs -f backend
+   ```
+
+4. **Check `/health`:**
+
+   ```powershell
+   Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -Method Get
+   ```
+
+5. **Upload an image to `/analyze`:**
+
+   ```powershell
+   curl.exe -X POST "http://127.0.0.1:8000/analyze" -F "file=@datasets\sample_images\test.jpg"
+   ```
+
+6. **Run the automated unit/integration test suite inside the container:**
+
+   ```powershell
+   docker compose exec backend python -m pytest -v
+   ```
+
+7. **Stop the container (keeps persistent model volumes):**
+
+   ```powershell
+   docker compose down
+   ```
+
+### Model Cache Persistence in Docker
+
+Model weights are **not** baked into the Docker image (`backend\.dockerignore` excludes `*.pt` and `.env`). Instead, `docker-compose.yml` mounts two named Docker volumes:
+
+- `yolo_models` → `/models`: stores `yolo11n.pt` (~5.4 MB).
+- `paddle_cache` → `/root/.paddlex`: stores PaddleOCR/PaddleX models (`official_models/PP-OCRv6_medium_det` and `PP-OCRv6_medium_rec`).
+
+Because these are named volumes, downloaded weights survive `docker compose restart`, `docker compose down`, and `docker compose up --build`. (Only `docker compose down -v` deletes the cached model volumes.)
+
+### Docker Troubleshooting
+
+- **`docker` command not found / WSL not installed:** Install WSL 2 (`wsl --install`) and Docker Desktop for Windows, then restart your terminal.
+- **First `/analyze` request takes longer or times out on client:** With `EAGER_LOAD_MODELS=false`, the first `/analyze` request downloads `yolo11n.pt` and PaddleOCR models into the volumes before running inference. Subsequent requests and restarts reuse the cached weights.
+- **Port `8000` already in use:** Stop any local `uvicorn` process or override the host port in `docker-compose.yml`.
+- **Environment overrides not picked up:** Ensure `backend\.env` exists and pass `--env-file backend\.env` to `docker compose`.
+
+---
+
+## Starting the Backend (Local Python)
 
 From `VisionAssist\backend` with `.venv` activated:
 
