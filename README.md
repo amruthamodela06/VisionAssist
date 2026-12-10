@@ -2,7 +2,7 @@
 
 An AI-powered real-time scene understanding and voice assistance system for visually impaired individuals.
 
-> **Current Stage:** Phase 2 — Object Detection (YOLO11n) & OCR (PaddleOCR) on CPU. Depth estimation, context fusion, VLM scene description, and the Flutter Android app will be implemented in subsequent phases.
+> **Current Stage:** Phase 3 — Monocular Depth Estimation (`depth-anything/Depth-Anything-V2-Small-hf`) integrated alongside YOLO11n and PaddleOCR on CPU. Context fusion, VLM scene description, and the Flutter Android app will be implemented in subsequent phases.
 
 ---
 
@@ -27,7 +27,7 @@ VisionAssist/
 │   │   │   ├── __init__.py
 │   │   │   ├── object_detection.py   # Phase 2: YOLO11n (CPU)
 │   │   │   ├── ocr.py                # Phase 2: PaddleOCR 3.x (CPU)
-│   │   │   ├── depth_estimation.py   # Phase 3 placeholder
+│   │   │   ├── depth_estimation.py   # Phase 3: Depth Anything V2 Small (CPU)
 │   │   │   ├── context_fusion.py     # Phase 4 placeholder
 │   │   │   └── vlm.py                # Phase 5 placeholder
 │   │   ├── services/
@@ -40,7 +40,8 @@ VisionAssist/
 │   │   ├── test_health.py
 │   │   ├── test_analyze.py
 │   │   ├── test_object_detection.py
-│   │   └── test_ocr.py
+│   │   ├── test_ocr.py
+│   │   └── test_depth_estimation.py
 │   ├── outputs/
 │   │   └── .gitkeep
 │   ├── .env.example
@@ -110,6 +111,14 @@ Key settings in `backend/.env.example`:
 - `OCR_USE_DOC_UNWARPING=false`
 - `OCR_USE_TEXTLINE_ORIENTATION=false`
 - `EAGER_LOAD_MODELS=false` (`false` loads models lazily on first `/analyze` call and reuses them across requests; `true` preloads at startup)
+- `DEPTH_MODEL_NAME=depth-anything/Depth-Anything-V2-Small-hf`
+- `DEPTH_DEVICE=cpu` (enforced CPU-only)
+- `DEPTH_INPUT_SIZE=518`
+- `DEPTH_CACHE_DIR=` (optional Hugging Face cache override; defaults to `%USERPROFILE%\.cache\huggingface` locally or `/root/.cache/huggingface` in Docker)
+- `DEPTH_NORM_LOW_PERCENTILE=2.0`, `DEPTH_NORM_HIGH_PERCENTILE=98.0`
+- `DEPTH_NEAR_THRESHOLD=0.65`, `DEPTH_MIDDLE_THRESHOLD=0.35`
+- `DEPTH_BOX_CENTRAL_FRACTION=0.6` (central box crop for object-depth median)
+- `DEPTH_DEBUG_VISUALIZATION=false` (never saves depth images unless explicitly enabled)
 
 ---
 
@@ -118,8 +127,17 @@ Key settings in `backend/.env.example`:
 Model weights are **not** committed to Git (`.gitignore` excludes `models/*` and `*.pt`).
 
 - **YOLO11n:** On first initialization, Ultralytics automatically downloads `yolo11n.pt` (~5.4 MB) to `VisionAssist/models/yolo11n.pt`.
-- **PaddleOCR (3.8.0 / PaddleX 3.8.0):** On first initialization, PaddleOCR downloads the detection (`PP-OCRv6_medium_det`) and recognition (`PP-OCRv6_medium_rec`) models into `%USERPROFILE%\.paddlex\official_models\`.
-- Both models are initialized once per application instance and reused across all subsequent `/analyze` requests.
+- **PaddleOCR (3.8.0 / PaddleX 3.8.0):** On first initialization, PaddleOCR downloads `PP-OCRv6_medium_det` and `PP-OCRv6_medium_rec` into `%USERPROFILE%\.paddlex\official_models\`.
+- **Depth Anything V2 Small:** On first initialization, `transformers` downloads `depth-anything/Depth-Anything-V2-Small-hf` into `%USERPROFILE%\.cache\huggingface\`.
+- All three models are initialized once per application instance and reused across all subsequent `/analyze` requests.
+
+---
+
+## Relative Depth Disclaimer & Limitations
+
+- `depth-anything/Depth-Anything-V2-Small-hf` outputs **relative depth** (normalized to `[0.0, 1.0]` where `1.0` = nearest and `0.0` = farthest within that single image), **not** calibrated physical distances in metres or centimetres.
+- Relative scores are not directly comparable as physical measurements across unrelated images and can be affected by lighting, motion blur, reflections, occlusion, and scene composition.
+- VisionAssist is an environmental-awareness aid, not a certified navigation or obstacle-avoidance system.
 
 ---
 
@@ -192,6 +210,7 @@ Model weights are **not** baked into the Docker image (`backend\.dockerignore` e
 
 - `yolo_models` → `/models`: stores `yolo11n.pt` (~5.4 MB).
 - `paddle_cache` → `/root/.paddlex`: stores PaddleOCR/PaddleX models (`official_models/PP-OCRv6_medium_det` and `PP-OCRv6_medium_rec`).
+- `hf_cache` → `/root/.cache/huggingface`: stores Hugging Face `depth-anything/Depth-Anything-V2-Small-hf` weights.
 
 Because these are named volumes, downloaded weights survive `docker compose restart`, `docker compose down`, and `docker compose up --build`. (Only `docker compose down -v` deletes the cached model volumes.)
 
@@ -268,6 +287,22 @@ Live CPU verification (downloads/uses PaddleOCR models):
 
 ```powershell
 .\.venv\Scripts\python.exe -c "import cv2; from app.core.config import Settings; from app.modules.ocr import TextRecognizer; r = TextRecognizer(Settings.from_env()); print(r.recognize(cv2.imread('path/to/image.jpg')))"
+```
+
+---
+
+### Test Depth Estimation Independently
+
+Unit tests (mocked):
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/test_depth_estimation.py -v
+```
+
+Live CPU verification (downloads/uses `depth-anything/Depth-Anything-V2-Small-hf`):
+
+```powershell
+.\.venv\Scripts\python.exe -c "import cv2; from app.core.config import Settings; from app.modules.depth_estimation import DepthEstimator; d = DepthEstimator(Settings.from_env()); res = d.estimate(cv2.imread('path/to/image.jpg')); print(res.width, res.height, res.summary)"
 ```
 
 ---

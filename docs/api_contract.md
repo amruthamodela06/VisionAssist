@@ -1,4 +1,4 @@
-# VisionAssist API Contract (Phase 2)
+# VisionAssist API Contract (Phase 3)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -24,7 +24,9 @@ Verify that the backend service is running.
 
 ## 2. `POST /analyze`
 
-Upload an image for validation, YOLO11n object detection, and PaddleOCR text recognition on CPU. `depth` and `scene_description` remain `null` until Phases 3–5.
+Upload an image for validation, YOLO11n object detection, PaddleOCR text recognition, and Depth Anything V2 Small relative depth estimation on CPU. `scene_description` remains `null` until Phase 5.
+
+> **Important:** `relative_depth` values are normalized relative scores in `[0.0, 1.0]` (`1.0` = nearest, `0.0` = farthest within that single image), **not** physical distances in metres or centimetres.
 
 ### Request
 
@@ -38,7 +40,7 @@ Upload an image for validation, YOLO11n object detection, and PaddleOCR text rec
 
 ```json
 {
-  "request_id": "210d20dcf6484874a430434e7fb297c4",
+  "request_id": "ce807be118c247c290a1e680f3b031d8",
   "status": "success",
   "message": "Image analyzed successfully.",
   "image": {
@@ -56,6 +58,24 @@ Upload an image for validation, YOLO11n object detection, and PaddleOCR text rec
           "y1": 229,
           "x2": 796,
           "y2": 728
+        },
+        "relative_depth": {
+          "value": 0.3614,
+          "category": "middle"
+        }
+      },
+      {
+        "label": "person",
+        "confidence": 0.6219,
+        "bounding_box": {
+          "x1": 0,
+          "y1": 556,
+          "x2": 69,
+          "y2": 872
+        },
+        "relative_depth": {
+          "value": 0.6765,
+          "category": "near"
         }
       }
     ],
@@ -71,7 +91,20 @@ Upload an image for validation, YOLO11n object detection, and PaddleOCR text rec
         }
       }
     ],
-    "depth": null,
+    "depth": {
+      "status": "success",
+      "width": 810,
+      "height": 1080,
+      "relative_depth_range": {
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "summary": {
+        "near_region_ratio": 0.1835,
+        "middle_region_ratio": 0.3563,
+        "far_region_ratio": 0.4602
+      }
+    },
     "scene_description": null
   },
   "module_status": {
@@ -82,68 +115,32 @@ Upload an image for validation, YOLO11n object detection, and PaddleOCR text rec
     "ocr": {
       "status": "success",
       "error": null
+    },
+    "depth_estimation": {
+      "status": "success",
+      "error": null
     }
   },
   "timings_ms": {
-    "object_detection_ms": 75.79,
-    "ocr_ms": 17936.54,
-    "total_analysis_ms": 18024.86
+    "object_detection_ms": 153.25,
+    "ocr_ms": 9769.17,
+    "depth_estimation_ms": 1480.67,
+    "depth_postprocess_ms": 19.59,
+    "object_depth_association_ms": 2.62,
+    "total_analysis_ms": 11430.11
   }
 }
 ```
 
 ### Partial Failure Response (`200 OK`, `status: "partial_success"`)
 
-If one AI module fails while the other succeeds, the surviving module's results are returned alongside a sanitized error in `module_status`:
-
-```json
-{
-  "request_id": "a1b2c3d4e5f6...",
-  "status": "partial_success",
-  "message": "Image analyzed with partial results; one AI module failed.",
-  "image": {
-    "format": "JPEG",
-    "width": 320,
-    "height": 240
-  },
-  "analysis": {
-    "objects": [],
-    "recognized_text": [
-      {
-        "text": "OPEN",
-        "confidence": 0.95,
-        "bounding_box": {
-          "x1": 20,
-          "y1": 30,
-          "x2": 120,
-          "y2": 70
-        }
-      }
-    ],
-    "depth": null,
-    "scene_description": null
-  },
-  "module_status": {
-    "object_detection": {
-      "status": "error",
-      "error": "Object detection module failed during processing."
-    },
-    "ocr": {
-      "status": "success",
-      "error": null
-    }
-  },
-  "timings_ms": {
-    "object_detection_ms": 4.12,
-    "ocr_ms": 6200.5,
-    "total_analysis_ms": 6210.3
-  }
-}
-```
+If one or two AI modules fail, surviving module results are preserved and failed modules report a sanitized error in `module_status`:
+- If `object_detection` fails: `analysis.objects` is `[]`, while `recognized_text` and `depth` are still returned.
+- If `depth_estimation` fails: `analysis.depth` is `null` and each detected object's `relative_depth` is `null`, while `objects` and `recognized_text` are preserved.
 
 ### Complete Module Failure Response (`200 OK`, `status: "error"`)
 
-If both AI modules fail, the endpoint does not crash or report `"success"`; it returns `status: "error"` with both `module_status` entries marked `"error"`.
+If all three AI modules fail, the endpoint does not crash or report `"success"`; it returns `status: "error"` with all three `module_status` entries marked `"error"`.
 
 ### Input Validation & Server Error Responses (`4xx` / `5xx`)
 

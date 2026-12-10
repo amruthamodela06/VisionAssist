@@ -1,14 +1,14 @@
 # VisionAssist Backend Architecture
 
-This document describes the modular backend architecture across **Phase 1** (foundation) and **Phase 2** (CPU object detection and OCR).
+This document describes the modular backend architecture across **Phase 1** (foundation), **Phase 2** (CPU object detection and OCR), and **Phase 3** (CPU monocular depth estimation and object-depth association).
 
 ## Design Principles
 
 - **Separation of Concerns:** HTTP routing, request orchestration, configuration, schemas, and AI modules live in distinct packages.
 - **Modular AI Pipeline:** Each computer vision capability lives behind its own class and interface so modules can be developed, swapped, and unit-tested independently.
-- **Reusable CPU Models:** `ObjectDetector` and `TextRecognizer` are instantiated once per application (`create_app`), initialized once (lazily on first use or eagerly via `lifespan` when `EAGER_LOAD_MODELS=true`), and reused across all requests.
-- **Graceful Degradation:** If either YOLO11n or PaddleOCR fails during inference or initialization, the failure is logged internally with `request_id` and isolated via `module_status`, without crashing the request or leaking internal paths/tracebacks.
-- **Fail-Safe & Stateless:** Uploaded images are decoded and analyzed in memory, never written permanently to disk, and never trusted by filename.
+- **Reusable CPU Models:** `ObjectDetector`, `TextRecognizer`, and `DepthEstimator` are instantiated once per application (`create_app`), initialized once (lazily on first use or eagerly via `lifespan` when `EAGER_LOAD_MODELS=true`), and reused across all requests.
+- **Graceful Degradation:** If any module fails during inference or initialization, the failure is logged internally with `request_id` and isolated via `module_status`, without crashing the request or leaking internal paths/tracebacks.
+- **Fail-Safe & Stateless:** Uploaded images are decoded and analyzed in memory, never written permanently to disk (unless `DEPTH_DEBUG_VISUALIZATION=true` is explicitly enabled), and never trusted by filename.
 
 ## Backend Layers
 
@@ -22,7 +22,7 @@ app/main.py            (App factory, lifespan preload, CORS, X-Request-ID, JSON 
 app/api/routes.py      (FastAPI endpoints: GET /health, POST /analyze; bounded chunked upload reading)
    │
    ▼
-app/services/analysis_service.py  (Validation + sequential CPU pipeline orchestration + timings)
+app/services/analysis_service.py  (Validation + sequential CPU pipeline + object-depth association + timings)
    │
    ├──► app/core/config.py        (Environment-backed Settings; CPU-only device enforcement)
    ├──► app/core/exceptions.py    (Domain exceptions & standardized JSON error responses)
@@ -30,7 +30,7 @@ app/services/analysis_service.py  (Validation + sequential CPU pipeline orchestr
    └──► app/modules/              (AI pipeline components)
           ├── object_detection.py (Phase 2: Ultralytics YOLO11n on CPU)
           ├── ocr.py              (Phase 2: PaddleOCR 3.x on CPU)
-          ├── depth_estimation.py (Phase 3 placeholder: Depth Anything V2 Small)
+          ├── depth_estimation.py (Phase 3: Depth Anything V2 Small on CPU + normalization + box association)
           ├── context_fusion.py   (Phase 4 placeholder: Spatial & text association)
           └── vlm.py              (Phase 5 placeholder: Hosted Vision-Language Model)
 ```
@@ -39,11 +39,12 @@ app/services/analysis_service.py  (Validation + sequential CPU pipeline orchestr
 
 | Path | Responsibility |
 | :--- | :--- |
-| `app/main.py` | Creates the FastAPI app (`create_app`), manages reusable `ObjectDetector` / `TextRecognizer` / `AnalysisService` on `app.state`, configures structured JSON logging, `X-Request-ID`, CORS, and exception handlers. |
+| `app/main.py` | Creates the FastAPI app (`create_app`), manages reusable `ObjectDetector` / `TextRecognizer` / `DepthEstimator` / `AnalysisService` on `app.state`, configures structured JSON logging, `X-Request-ID`, CORS, and exception handlers. |
 | `app/api/routes.py` | Defines `GET /health` and `POST /analyze`, performs bounded 1 MiB chunked reading of multipart uploads, and delegates processing to the reusable `AnalysisService`. |
-| `app/services/analysis_service.py` | Validates MIME type, payload size, and decoded image integrity (Pillow + OpenCV), runs `ObjectDetector` and `TextRecognizer` sequentially on the decoded BGR `numpy.ndarray`, handles per-module failures gracefully, and measures `timings_ms` via `time.perf_counter()`. |
+| `app/services/analysis_service.py` | Validates MIME type, payload size, and decoded image integrity (Pillow + OpenCV), runs `ObjectDetector`, `TextRecognizer`, and `DepthEstimator` sequentially on the decoded BGR `numpy.ndarray`, associates relative depth with detected objects, handles per-module failures gracefully, and measures `timings_ms` via `time.perf_counter()`. |
 | `app/modules/object_detection.py` | Implements `ObjectDetector` using Ultralytics YOLO11n (`yolo11n.pt`) on CPU (`device="cpu"`), with thread-safe one-time loading, configurable confidence threshold, and pixel-clamped bounding boxes. |
 | `app/modules/ocr.py` | Implements `TextRecognizer` using PaddleOCR 3.x (`PaddleOCR.predict`) on CPU (`device="cpu"`, `enable_mkldnn=False`), with thread-safe one-time initialization and normalized text/confidence/bounding-box output. |
-| `app/core/config.py` | Loads `.env` settings via `python-dotenv` and validates CPU-only constraints (`yolo_device == "cpu"`, `ocr_device == "cpu"`). |
-| `app/core/exceptions.py` | Defines HTTP validation errors (`EmptyFileError`, `UnsupportedMediaTypeError`, `PayloadTooLargeError`, `InvalidImageError`) and module exceptions (`ObjectDetectionError`, `OCRError`). |
-| `app/schemas/response.py` | Defines `HealthResponse`, `ImageMetadata`, `BoundingBox`, `DetectedObject`, `RecognizedText`, `AnalysisResult`, `ModuleStatusSummary`, `TimingsMetadata`, `AnalyzeResponse`, and `ErrorResponse`. |
+| `app/modules/depth_estimation.py` | Implements `DepthEstimator` using `depth-anything/Depth-Anything-V2-Small-hf` on CPU (`eval()`, `torch.no_grad()`), bicubic interpolation to original image dimensions, percentile-based `[0.0, 1.0]` normalization (`1.0` = nearest, `0.0` = farthest), region summaries, and `associate_objects_with_depth()` using central bounding-box medians. |
+| `app/core/config.py` | Loads `.env` settings via `python-dotenv` and validates CPU-only constraints (`yolo_device`, `ocr_device`, `depth_device == "cpu"`). |
+| `app/core/exceptions.py` | Defines HTTP validation errors and module exceptions (`ObjectDetectionError`, `OCRError`, `DepthEstimationError`). |
+| `app/schemas/response.py` | Defines `HealthResponse`, `ImageMetadata`, `BoundingBox`, `RelativeDepthEstimate`, `DetectedObject`, `RecognizedText`, `DepthAnalysis`, `AnalysisResult`, `ModuleStatusSummary`, `TimingsMetadata`, `AnalyzeResponse`, and `ErrorResponse`. |
