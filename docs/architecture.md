@@ -1,6 +1,6 @@
 # VisionAssist Backend Architecture
 
-This document describes the modular backend architecture across **Phase 1** (foundation), **Phase 2** (CPU object detection and OCR), **Phase 3** (CPU monocular depth estimation and object-depth association), and **Phase 4** (deterministic context fusion).
+This document describes the modular backend architecture across **Phase 1** (foundation), **Phase 2** (CPU object detection and OCR), **Phase 3** (CPU monocular depth estimation and object-depth association), **Phase 4** (deterministic context fusion), and **Phase 5** (provider-independent VLM scene description).
 
 ## Design Principles
 
@@ -32,7 +32,8 @@ app/services/analysis_service.py  (Validation + sequential CPU pipeline + object
           ├── ocr.py              (Phase 2: PaddleOCR 3.x on CPU)
           ├── depth_estimation.py (Phase 3: Depth Anything V2 Small on CPU + normalization + box association)
           ├── context_fusion.py   (Phase 4: Deterministic object positioning, OCR association, spatial relations & scene facts)
-          └── vlm.py              (Phase 5 placeholder: Hosted Vision-Language Model)
+          └── vlm.py              (Phase 5: BaseVLMProvider abstraction + OllamaVLMProvider)
+app/services/vlm_service.py     (Phase 5: Context serialization, accessibility prompt, output validation)
 ```
 
 ## Module Responsibilities
@@ -46,6 +47,8 @@ app/services/analysis_service.py  (Validation + sequential CPU pipeline + object
 | `app/modules/ocr.py` | Implements `TextRecognizer` using PaddleOCR 3.x (`PaddleOCR.predict`) on CPU (`device="cpu"`, `enable_mkldnn=False`), with thread-safe one-time initialization and normalized text/confidence/bounding-box output. |
 | `app/modules/depth_estimation.py` | Implements `DepthEstimator` using `depth-anything/Depth-Anything-V2-Small-hf` on CPU (`eval()`, `torch.no_grad()`), bicubic interpolation to original image dimensions, percentile-based `[0.0, 1.0]` normalization (`1.0` = nearest, `0.0` = farthest), region summaries, and `associate_objects_with_depth()` using central bounding-box medians. |
 | `app/modules/context_fusion.py` | Implements `ContextFusion` to deterministically combine detections, OCR text regions, and relative depth into image-frame positions, geometrically supported OCR-to-object associations, canonical pairwise spatial/depth relationships, and evidence-grounded scene facts. |
+| `app/modules/vlm.py` | Defines `BaseVLMProvider` and `OllamaVLMProvider` (reusable `httpx.Client`, Base64 image encoding, `/api/chat` transport, timeout and error mapping). |
+| `app/services/vlm_service.py` | Implements `VLMService` to serialize Phase 4 context compactly, build grounded TTS-ready accessibility prompts, and validate/clean generated descriptions. |
 | `app/core/config.py` | Loads `.env` settings via `python-dotenv` and validates CPU-only constraints (`yolo_device`, `ocr_device`, `depth_device == "cpu"`). |
 | `app/core/exceptions.py` | Defines HTTP validation errors and module exceptions (`ObjectDetectionError`, `OCRError`, `DepthEstimationError`). |
 | `app/schemas/response.py` | Defines `HealthResponse`, `ImageMetadata`, `BoundingBox`, `RelativeDepthEstimate`, `DetectedObject`, `RecognizedText`, `DepthAnalysis`, `AnalysisResult`, `ModuleStatusSummary`, `TimingsMetadata`, `AnalyzeResponse`, and `ErrorResponse`. |

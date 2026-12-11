@@ -2,7 +2,7 @@
 
 An AI-powered real-time scene understanding and voice assistance system for visually impaired individuals.
 
-> **Current Stage:** Phase 4 — Deterministic Context Fusion (`ContextFusion`) integrated alongside YOLO11n, PaddleOCR, and Depth Anything V2 Small on CPU. Hosted VLM scene description and the Flutter Android app will be implemented in subsequent phases.
+> **Current Stage:** Phase 5 — Vision-Language Model (`Ollama` + `moondream:latest`) integrated with YOLO11n, PaddleOCR, Depth Anything V2 Small, and Context Fusion. The Flutter Android app will be implemented in Phase 6.
 
 ---
 
@@ -29,10 +29,11 @@ VisionAssist/
 │   │   │   ├── ocr.py                # Phase 2: PaddleOCR 3.x (CPU)
 │   │   │   ├── depth_estimation.py   # Phase 3: Depth Anything V2 Small (CPU)
 │   │   │   ├── context_fusion.py     # Phase 4: Deterministic Context Fusion
-│   │   │   └── vlm.py                # Phase 5 placeholder
+│   │   │   └── vlm.py                # Phase 5: Provider-independent VLM + Ollama client
 │   │   ├── services/
 │   │   │   ├── __init__.py
-│   │   │   └── analysis_service.py
+│   │   │   ├── analysis_service.py
+│   │   │   └── vlm_service.py        # Phase 5: Context serialization & grounded prompt service
 │   │   └── schemas/
 │   │       ├── __init__.py
 │   │       └── response.py
@@ -42,7 +43,8 @@ VisionAssist/
 │   │   ├── test_object_detection.py
 │   │   ├── test_ocr.py
 │   │   ├── test_depth_estimation.py
-│   │   └── test_context_fusion.py
+│   │   ├── test_context_fusion.py
+│   │   └── test_vlm.py
 │   ├── outputs/
 │   │   └── .gitkeep
 │   ├── .env.example
@@ -122,6 +124,10 @@ Key settings in `backend/.env.example`:
 - `DEPTH_DEBUG_VISUALIZATION=false` (never saves depth images unless explicitly enabled)
 - `FUSION_OCR_CONTAINMENT_THRESHOLD=0.5`, `FUSION_OCR_IOU_THRESHOLD=0.15` (OCR-to-object geometric association thresholds)
 - `FUSION_SPATIAL_GAP_RATIO=0.05`, `FUSION_DEPTH_DIFF_THRESHOLD=0.1` (pairwise spatial and relative-depth relationship thresholds)
+- `VLM_ENABLED=true` (`false` disables VLM and sets `module_status.vlm.status = "disabled"`)
+- `VLM_PROVIDER=ollama`, `VLM_MODEL=moondream:latest`
+- `VLM_BASE_URL=http://localhost:11434` (local Windows) or `http://host.docker.internal:11434` (Docker → Windows host)
+- `VLM_TIMEOUT_SECONDS=180`, `VLM_MAX_TOKENS=160`, `VLM_TEMPERATURE=0.1`, `VLM_CONTEXT_WINDOW=2048`
 
 ---
 
@@ -141,6 +147,37 @@ Model weights are **not** committed to Git (`.gitignore` excludes `models/*` and
 - `depth-anything/Depth-Anything-V2-Small-hf` outputs **relative depth** (normalized to `[0.0, 1.0]` where `1.0` = nearest and `0.0` = farthest within that single image), **not** calibrated physical distances in metres or centimetres.
 - Relative scores are not directly comparable as physical measurements across unrelated images and can be affected by lighting, motion blur, reflections, occlusion, and scene composition.
 - VisionAssist is an environmental-awareness aid, not a certified navigation or obstacle-avoidance system.
+
+---
+
+## Running with Ollama VLM (Phase 5)
+
+VisionAssist uses a provider-independent `VLMService` (`backend/app/services/vlm_service.py`) backed by `OllamaVLMProvider` (`backend/app/modules/vlm.py`).
+
+### Ollama Prerequisites (Windows PowerShell)
+
+1. Install [Ollama for Windows](https://ollama.com/download/windows) and pull the default model:
+
+   ```powershell
+   ollama pull moondream:latest
+   ```
+
+2. Ensure Ollama is running (`http://127.0.0.1:11434/api/tags` responds):
+
+   ```powershell
+   Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method Get
+   ```
+
+3. **Docker-to-Host Connectivity:** In `docker-compose.yml`, `VLM_BASE_URL` defaults to `http://host.docker.internal:11434`. If Ollama is bound only to `127.0.0.1`, set `OLLAMA_HOST=0.0.0.0:11434` in Windows environment variables and restart Ollama so the Linux container can reach it.
+4. **Switching Models or Remote GPU Machines:** Change `VLM_MODEL` (e.g., `llava:latest`) or `VLM_BASE_URL` (e.g., a private LAN or VPN URL) in `.env` without modifying application code.
+5. **Disabling VLM:** Set `VLM_ENABLED=false` in `.env` (or pass `$env:VLM_ENABLED="false"` to `docker compose up -d`).
+6. **Security:** Never expose an unauthenticated Ollama instance to the public internet, and never embed private endpoints or API keys in the Flutter client.
+
+### VLM Troubleshooting
+
+- **Connection refused (`VLM service is unavailable.`):** Verify `ollama serve` is running, and for Docker verify `OLLAMA_HOST=0.0.0.0:11434` on the host.
+- **Model not found (`Configured VLM model is unavailable.`):** Run `ollama pull moondream:latest` (or match `VLM_MODEL` to `ollama list`).
+- **Timeout (`VLM scene description request timed out.`):** Increase `VLM_TIMEOUT_SECONDS` (default `180`) for CPU inference.
 
 ---
 

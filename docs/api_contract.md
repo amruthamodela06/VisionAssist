@@ -1,4 +1,4 @@
-# VisionAssist API Contract (Phase 4)
+# VisionAssist API Contract (Phase 5)
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -24,7 +24,7 @@ Verify that the backend service is running.
 
 ## 2. `POST /analyze`
 
-Upload an image for validation, YOLO11n object detection, PaddleOCR text recognition, Depth Anything V2 Small relative depth estimation, and Phase 4 deterministic context fusion (`analysis.context`). `scene_description` remains `null` until Phase 5.
+Upload an image for validation, YOLO11n object detection, PaddleOCR text recognition, Depth Anything V2 Small relative depth estimation, Phase 4 deterministic context fusion (`analysis.context`), and Phase 5 VLM scene description (`analysis.scene_description`).
 
 > **Important:** `relative_depth` values are normalized relative scores in `[0.0, 1.0]` (`1.0` = nearest, `0.0` = farthest within that single image), **not** physical distances in metres or centimetres.
 
@@ -125,7 +125,7 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
         "object_1 (bus) is located in the middle center of the image frame."
       ]
     },
-    "scene_description": null
+    "scene_description": "An electric transit bus is parked in the center of the street with EMT MADRID visible on its side, and four people are nearby.",
   },
   "module_status": {
     "object_detection": {
@@ -143,6 +143,10 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
     "context_fusion": {
       "status": "success",
       "error": null
+    },
+    "vlm": {
+      "status": "success",
+      "error": null
     }
   },
   "timings_ms": {
@@ -152,7 +156,8 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
     "depth_postprocess_ms": 19.59,
     "object_depth_association_ms": 2.62,
     "context_fusion_ms": 0.45,
-    "total_analysis_ms": 11430.11
+    "vlm_ms": 6735.76,
+    "total_analysis_ms": 18162.5
   }
 }
 ```
