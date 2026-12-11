@@ -39,9 +39,19 @@ services:
       DEPTH_MIDDLE_THRESHOLD: ${DEPTH_MIDDLE_THRESHOLD:-0.35}
       DEPTH_BOX_CENTRAL_FRACTION: ${DEPTH_BOX_CENTRAL_FRACTION:-0.6}
       DEPTH_DEBUG_VISUALIZATION: ${DEPTH_DEBUG_VISUALIZATION:-false}
+      VLM_ENABLED: ${VLM_ENABLED:-true}
+      VLM_PROVIDER: ${VLM_PROVIDER:-ollama}
+      VLM_MODEL: ${VLM_MODEL:-moondream:latest}
+      VLM_BASE_URL: ${VLM_BASE_URL:-http://host.docker.internal:11434}
+      VLM_TIMEOUT_SECONDS: ${VLM_TIMEOUT_SECONDS:-180}
+      VLM_MAX_TOKENS: ${VLM_MAX_TOKENS:-160}
+      VLM_TEMPERATURE: ${VLM_TEMPERATURE:-0.1}
+      VLM_CONTEXT_WINDOW: ${VLM_CONTEXT_WINDOW:-2048}
       PADDLE_PDX_CACHE_HOME: /root/.paddlex
       HF_HOME: /root/.cache/huggingface
       YOLO_CONFIG_DIR: /tmp/ultralytics
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - yolo_models:/models
       - paddle_cache:/root/.paddlex

@@ -98,6 +98,22 @@ class ContextFusionError(Exception):
     """Raised when deterministic context fusion fails."""
 
 
+class VLMError(Exception):
+    """Base exception for VLM provider and scene-description failures."""
+
+
+class VLMUnavailableError(VLMError):
+    """Raised when the VLM endpoint or model cannot be reached."""
+
+
+class VLMTimeoutError(VLMError):
+    """Raised when the VLM request or connection times out."""
+
+
+class VLMResponseError(VLMError):
+    """Raised when the VLM returns malformed or empty output."""
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register global exception handlers on the FastAPI application."""
 

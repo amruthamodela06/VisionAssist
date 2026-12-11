@@ -92,6 +92,36 @@ class Settings(BaseModel):
     fusion_spatial_gap_ratio: float = Field(default=0.05, ge=0.0, le=0.5)
     fusion_depth_diff_threshold: float = Field(default=0.1, ge=0.0, le=1.0)
 
+    # Phase 5: Vision-Language Model (VLM)
+    vlm_enabled: bool = Field(default=True)
+    vlm_provider: str = Field(default="ollama")
+    vlm_model: str = Field(default="moondream:latest")
+    vlm_base_url: str = Field(default="http://localhost:11434")
+    vlm_timeout_seconds: float = Field(default=180.0, gt=0.0, le=600.0)
+    vlm_max_tokens: int = Field(default=160, ge=16, le=1024)
+    vlm_temperature: float = Field(default=0.1, ge=0.0, le=2.0)
+    vlm_context_window: int = Field(default=2048, ge=512, le=32768)
+
+    @field_validator("vlm_provider")
+    @classmethod
+    def validate_vlm_provider(cls, value: str) -> str:
+        """Normalize and validate configured VLM provider."""
+        normalized = value.strip().lower()
+        if normalized not in {"ollama"}:
+            raise ValueError(
+                f"Unsupported VLM provider '{value}'. Supported providers: ollama."
+            )
+        return normalized
+
+    @field_validator("vlm_base_url")
+    @classmethod
+    def validate_vlm_base_url(cls, value: str) -> str:
+        """Normalize VLM base URL and validate scheme."""
+        cleaned = value.strip().rstrip("/")
+        if not cleaned.startswith(("http://", "https://")):
+            raise ValueError("VLM_BASE_URL must start with 'http://' or 'https://'.")
+        return cleaned
+
     @field_validator("log_level")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -187,6 +217,14 @@ class Settings(BaseModel):
             fusion_depth_diff_threshold=float(
                 os.getenv("FUSION_DEPTH_DIFF_THRESHOLD", "0.1")
             ),
+            vlm_enabled=_parse_bool(os.getenv("VLM_ENABLED"), default=True),
+            vlm_provider=os.getenv("VLM_PROVIDER", "ollama"),
+            vlm_model=os.getenv("VLM_MODEL", "moondream:latest"),
+            vlm_base_url=os.getenv("VLM_BASE_URL", "http://localhost:11434"),
+            vlm_timeout_seconds=float(os.getenv("VLM_TIMEOUT_SECONDS", "180.0")),
+            vlm_max_tokens=int(os.getenv("VLM_MAX_TOKENS", "160")),
+            vlm_temperature=float(os.getenv("VLM_TEMPERATURE", "0.1")),
+            vlm_context_window=int(os.getenv("VLM_CONTEXT_WINDOW", "2048")),
         )
 
 
