@@ -19,6 +19,7 @@ from app.modules.depth_estimation import DepthEstimator
 from app.modules.object_detection import ObjectDetector
 from app.modules.ocr import TextRecognizer
 from app.services.analysis_service import AnalysisService
+from app.services.vlm_service import VLMService
 
 
 class _StructuredFormatter(logging.Formatter):
@@ -50,7 +51,10 @@ class _StructuredFormatter(logging.Formatter):
             "depth_postprocess_ms",
             "object_depth_association_ms",
             "context_fusion_ms",
+            "vlm_ms",
             "total_analysis_ms",
+            "vlm_provider",
+            "vlm_model",
             "device",
         ):
             value = getattr(record, key, None)
@@ -80,6 +84,7 @@ def create_app(
     text_recognizer: TextRecognizer | None = None,
     depth_estimator: DepthEstimator | None = None,
     context_fusion: ContextFusion | None = None,
+    vlm_service: VLMService | None = None,
 ) -> FastAPI:
     """Create and configure the VisionAssist FastAPI application."""
     active_settings = settings or get_settings()
@@ -89,31 +94,42 @@ def create_app(
     recognizer = text_recognizer or TextRecognizer(settings=active_settings)
     depth = depth_estimator or DepthEstimator(settings=active_settings)
     fusion = context_fusion or ContextFusion(settings=active_settings)
+    active_vlm_service = (
+        vlm_service
+        if vlm_service is not None
+        else (VLMService(settings=active_settings) if active_settings.vlm_enabled else None)
+    )
     analysis_service = AnalysisService(
         settings=active_settings,
         object_detector=detector,
         text_recognizer=recognizer,
         depth_estimator=depth,
         context_fusion=fusion,
+        vlm_service=active_vlm_service,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if active_settings.eager_load_models:
             analysis_service.preload_models()
-        yield
+        try:
+            yield
+        finally:
+            if active_vlm_service is not None:
+                active_vlm_service.close()
 
     application = FastAPI(
         title=active_settings.app_name,
         version=active_settings.app_version,
         debug=active_settings.debug,
-        description="Backend API for VisionAssist scene understanding (Phase 4: Context Fusion).",
+        description="Backend API for VisionAssist scene understanding (Phase 5: VLM Integration).",
         lifespan=lifespan,
     )
     application.state.object_detector = detector
     application.state.text_recognizer = recognizer
     application.state.depth_estimator = depth
     application.state.context_fusion = fusion
+    application.state.vlm_service = active_vlm_service
     application.state.analysis_service = analysis_service
 
     application.add_middleware(

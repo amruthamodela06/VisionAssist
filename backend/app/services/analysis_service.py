@@ -22,6 +22,10 @@ from app.core.exceptions import (
     OCRError,
     PayloadTooLargeError,
     UnsupportedMediaTypeError,
+    VLMError,
+    VLMResponseError,
+    VLMTimeoutError,
+    VLMUnavailableError,
 )
 from app.modules.context_fusion import ContextFusion
 from app.modules.depth_estimation import (
@@ -31,6 +35,7 @@ from app.modules.depth_estimation import (
 )
 from app.modules.object_detection import ObjectDetector
 from app.modules.ocr import TextRecognizer
+from app.services.vlm_service import VLMService
 from app.schemas.response import (
     AnalysisResult,
     AnalyzeResponse,
@@ -61,12 +66,19 @@ class AnalysisService:
         text_recognizer: TextRecognizer | None = None,
         depth_estimator: DepthEstimator | None = None,
         context_fusion: ContextFusion | None = None,
+        vlm_service: VLMService | None = None,
     ) -> None:
         self._settings = settings
         self._object_detector = object_detector or ObjectDetector(settings=settings)
         self._text_recognizer = text_recognizer or TextRecognizer(settings=settings)
         self._depth_estimator = depth_estimator or DepthEstimator(settings=settings)
         self._context_fusion = context_fusion or ContextFusion(settings=settings)
+        if vlm_service is not None:
+            self._vlm_service: VLMService | None = vlm_service
+        elif settings.vlm_enabled:
+            self._vlm_service = VLMService(settings=settings)
+        else:
+            self._vlm_service = None
 
     def preload_models(self) -> None:
         """Optionally warm up all AI modules once at application startup."""
@@ -112,6 +124,11 @@ class AnalysisService:
             image_height=metadata.height,
             request_id=req_id,
         )
+        scene_description, vlm_status, vlm_ms = self._run_vlm(
+            image_bytes=image_bytes,
+            context=context_payload,
+            request_id=req_id,
+        )
 
         total_ms = round((time.perf_counter() - total_start) * 1000.0, 2)
 
@@ -120,11 +137,13 @@ class AnalysisService:
             ocr_status.status,
             depth_status.status,
             fusion_status.status,
+            vlm_status.status,
         )
-        if all(s == "success" for s in statuses):
+        active_statuses = [s for s in statuses if s != "disabled"]
+        if active_statuses and all(s == "success" for s in active_statuses):
             overall_status = "success"
             message = "Image analyzed successfully."
-        elif all(s == "error" for s in statuses):
+        elif active_statuses and all(s == "error" for s in active_statuses):
             overall_status = "error"
             message = (
                 "Image analysis failed; all AI modules encountered errors."
@@ -150,6 +169,7 @@ class AnalysisService:
                 "depth_postprocess_ms": depth_post_ms,
                 "object_depth_association_ms": assoc_ms,
                 "context_fusion_ms": fusion_ms,
+                "vlm_ms": vlm_ms,
                 "total_analysis_ms": total_ms,
             },
         )
@@ -164,13 +184,14 @@ class AnalysisService:
                 recognized_text=recognized_text,
                 depth=depth_payload,
                 context=context_payload,
-                scene_description=None,
+                scene_description=scene_description,
             ),
             module_status=ModuleStatusSummary(
                 object_detection=det_status,
                 ocr=ocr_status,
                 depth_estimation=depth_status,
                 context_fusion=fusion_status,
+                vlm=vlm_status,
             ),
             timings_ms=TimingsMetadata(
                 object_detection_ms=det_ms,
@@ -179,6 +200,7 @@ class AnalysisService:
                 depth_postprocess_ms=depth_post_ms,
                 object_depth_association_ms=assoc_ms,
                 context_fusion_ms=fusion_ms,
+                vlm_ms=vlm_ms,
                 total_analysis_ms=total_ms,
             ),
         )
@@ -426,6 +448,71 @@ class AnalysisService:
                 ),
                 elapsed_ms,
             )
+
+    def _run_vlm(
+        self,
+        *,
+        image_bytes: bytes,
+        context: ContextFusionResult | None,
+        request_id: str,
+    ) -> tuple[str | None, ModuleExecutionStatus, float | None]:
+        """Run VLM scene description with isolated failure handling."""
+        if not self._settings.vlm_enabled or self._vlm_service is None:
+            return None, ModuleExecutionStatus(status="disabled", error=None), None
+
+        start = time.perf_counter()
+        try:
+            result = self._vlm_service.describe_scene(
+                image_bytes=image_bytes,
+                scene_context=context.model_dump() if context is not None else None,
+            )
+            return (
+                result.description,
+                ModuleExecutionStatus(status="success", error=None),
+                result.elapsed_ms,
+            )
+        except VLMTimeoutError:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.warning(
+                "VLM module timed out",
+                extra={"request_id": request_id, "vlm_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="VLM scene description request timed out.",
+                ),
+                elapsed_ms,
+            )
+        except (VLMUnavailableError, VLMResponseError, VLMError) as exc:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.warning(
+                "VLM module failed",
+                extra={"request_id": request_id, "vlm_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error=str(exc),
+                ),
+                elapsed_ms,
+            )
+        except Exception:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.exception(
+                "Unexpected error in VLM module",
+                extra={"request_id": request_id, "vlm_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="VLM scene description failed during processing.",
+                ),
+                elapsed_ms,
+            )
         except Exception:
             elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
             logger.exception(
@@ -437,6 +524,71 @@ class AnalysisService:
                 ModuleExecutionStatus(
                     status="error",
                     error="Context fusion module failed during processing.",
+                ),
+                elapsed_ms,
+            )
+
+    def _run_vlm(
+        self,
+        *,
+        image_bytes: bytes,
+        context: ContextFusionResult | None,
+        request_id: str,
+    ) -> tuple[str | None, ModuleExecutionStatus, float | None]:
+        """Run VLM scene description with isolated failure handling."""
+        if not self._settings.vlm_enabled or self._vlm_service is None:
+            return None, ModuleExecutionStatus(status="disabled", error=None), None
+
+        start = time.perf_counter()
+        try:
+            result = self._vlm_service.describe_scene(
+                image_bytes=image_bytes,
+                scene_context=context.model_dump() if context is not None else None,
+            )
+            return (
+                result.description,
+                ModuleExecutionStatus(status="success", error=None),
+                result.elapsed_ms,
+            )
+        except VLMTimeoutError:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.warning(
+                "VLM module timed out",
+                extra={"request_id": request_id, "vlm_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="VLM scene description request timed out.",
+                ),
+                elapsed_ms,
+            )
+        except (VLMUnavailableError, VLMResponseError, VLMError) as exc:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.warning(
+                "VLM module failed",
+                extra={"request_id": request_id, "vlm_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error=str(exc),
+                ),
+                elapsed_ms,
+            )
+        except Exception:
+            elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            logger.exception(
+                "Unexpected error in VLM module",
+                extra={"request_id": request_id, "vlm_ms": elapsed_ms},
+            )
+            return (
+                None,
+                ModuleExecutionStatus(
+                    status="error",
+                    error="VLM scene description failed during processing.",
                 ),
                 elapsed_ms,
             )

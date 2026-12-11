@@ -160,7 +160,7 @@ class AnalysisResult(BaseModel):
 class ModuleExecutionStatus(BaseModel):
     """Execution status of an individual AI module."""
 
-    status: Literal["success", "error"]
+    status: Literal["success", "disabled", "error"]
     error: str | None = Field(default=None)
 
 
@@ -171,6 +171,7 @@ class ModuleStatusSummary(BaseModel):
     ocr: ModuleExecutionStatus
     depth_estimation: ModuleExecutionStatus
     context_fusion: ModuleExecutionStatus
+    vlm: ModuleExecutionStatus
 
 
 class TimingsMetadata(BaseModel):
@@ -182,6 +183,7 @@ class TimingsMetadata(BaseModel):
     depth_postprocess_ms: float | None = Field(default=None, ge=0.0)
     object_depth_association_ms: float | None = Field(default=None, ge=0.0)
     context_fusion_ms: float | None = Field(default=None, ge=0.0)
+    vlm_ms: float | None = Field(default=None, ge=0.0)
     total_analysis_ms: float = Field(..., ge=0.0)
 
 

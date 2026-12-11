@@ -12,13 +12,15 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from app.core.config import Settings, get_settings
-from app.core.exceptions import ContextFusionError
+from app.core.exceptions import ContextFusionError, VLMTimeoutError, VLMUnavailableError
 from app.main import create_app
 from app.modules.context_fusion import ContextFusion
 from app.modules.depth_estimation import DepthEstimator
 from app.modules.object_detection import ObjectDetector
 from app.modules.ocr import TextRecognizer
+from app.modules.vlm import BaseVLMProvider
 from app.schemas.response import AnalyzeResponse
+from app.services.vlm_service import VLMService
 
 
 def _make_image_bytes(fmt: str, width: int, height: int) -> bytes:
@@ -146,17 +148,47 @@ class _StubDepthModel:
         return _StubDepthOutput(predicted_depth=grad)
 
 
+class _StubVLMProvider(BaseVLMProvider):
+    def __init__(
+        self,
+        description: str = "A scene is visible in the image frame.",
+        raise_exc: Exception | None = None,
+    ) -> None:
+        self._description = description
+        self._raise_exc = raise_exc
+        self.calls = 0
+
+    @property
+    def provider_name(self) -> str:
+        return "ollama"
+
+    @property
+    def model_name(self) -> str:
+        return "moondream:latest"
+
+    def generate_description(
+        self, *, image_bytes: bytes, system_prompt: str, user_prompt: str
+    ) -> str:
+        self.calls += 1
+        if self._raise_exc is not None:
+            raise self._raise_exc
+        return self._description
+
+
 def _build_test_client(
     *,
+    settings: Settings | None = None,
     yolo_model: Any | None = None,
     ocr_engine: Any | None = None,
     depth_model: Any | None = None,
     context_fusion: ContextFusion | None = None,
+    vlm_provider: BaseVLMProvider | None = None,
     yolo_init_error: Exception | None = None,
     ocr_init_error: Exception | None = None,
     depth_init_error: Exception | None = None,
 ) -> TestClient:
-    """Create a TestClient with mocked CV, OCR, and Depth dependencies (offline)."""
+    """Create a TestClient with mocked CV, OCR, Depth, and VLM dependencies (offline)."""
+    active_settings = settings or Settings()
 
     def _yolo_factory(_: str) -> Any:
         if yolo_init_error is not None:
@@ -176,11 +208,22 @@ def _build_test_client(
             depth_model if depth_model is not None else _StubDepthModel(),
         )
 
+    vlm_service = (
+        VLMService(
+            settings=active_settings,
+            provider=vlm_provider if vlm_provider is not None else _StubVLMProvider(),
+        )
+        if active_settings.vlm_enabled
+        else None
+    )
+
     app = create_app(
-        object_detector=ObjectDetector(model_factory=_yolo_factory),
-        text_recognizer=TextRecognizer(engine_factory=_ocr_factory),
-        depth_estimator=DepthEstimator(pipeline_factory=_depth_factory),
+        settings=active_settings,
+        object_detector=ObjectDetector(settings=active_settings, model_factory=_yolo_factory),
+        text_recognizer=TextRecognizer(settings=active_settings, engine_factory=_ocr_factory),
+        depth_estimator=DepthEstimator(settings=active_settings, pipeline_factory=_depth_factory),
         context_fusion=context_fusion,
+        vlm_service=vlm_service,
     )
     return TestClient(app)
 
@@ -214,7 +257,7 @@ def test_analyze_valid_jpeg_returns_actual_metadata_and_schema() -> None:
     }
     assert data["analysis"]["objects"] == []
     assert data["analysis"]["recognized_text"] == []
-    assert data["analysis"]["scene_description"] is None
+    assert isinstance(data["analysis"]["scene_description"], str)
     assert data["analysis"]["depth"]["status"] == "success"
     assert data["analysis"]["depth"]["width"] == 320
     assert data["analysis"]["depth"]["height"] == 240
@@ -223,9 +266,11 @@ def test_analyze_valid_jpeg_returns_actual_metadata_and_schema() -> None:
         "ocr": {"status": "success", "error": None},
         "depth_estimation": {"status": "success", "error": None},
         "context_fusion": {"status": "success", "error": None},
+        "vlm": {"status": "success", "error": None},
     }
     assert data["analysis"]["context"]["status"] == "success"
     assert data["timings_ms"]["context_fusion_ms"] >= 0.0
+    assert data["timings_ms"]["vlm_ms"] >= 0.0
     assert data["timings_ms"]["total_analysis_ms"] >= 0.0
 
 
@@ -314,6 +359,7 @@ def test_analyze_oversized_file_rejected() -> None:
         depth_estimator=DepthEstimator(
             pipeline_factory=lambda *_: (_StubDepthProcessor(), _StubDepthModel())
         ),
+        vlm_service=VLMService(settings=Settings(), provider=_StubVLMProvider()),
     )
     test_app.dependency_overrides[get_settings] = lambda: Settings(max_upload_size_mb=1)
     client = TestClient(test_app)
@@ -401,12 +447,14 @@ def test_analyze_all_three_modules_succeed_with_object_depth_association() -> No
     assert data["analysis"]["depth"]["status"] == "success"
     assert data["analysis"]["depth"]["width"] == 409
     assert data["analysis"]["depth"]["height"] == 358
-    assert data["analysis"]["scene_description"] is None
+    assert isinstance(data["analysis"]["scene_description"], str)
+    assert len(data["analysis"]["scene_description"]) > 0
     assert data["module_status"] == {
         "object_detection": {"status": "success", "error": None},
         "ocr": {"status": "success", "error": None},
         "depth_estimation": {"status": "success", "error": None},
         "context_fusion": {"status": "success", "error": None},
+        "vlm": {"status": "success", "error": None},
     }
     assert data["analysis"]["context"]["status"] == "success"
     assert len(data["analysis"]["context"]["objects"]) == 2
@@ -416,6 +464,7 @@ def test_analyze_all_three_modules_succeed_with_object_depth_association() -> No
     assert data["timings_ms"]["depth_postprocess_ms"] >= 0.0
     assert data["timings_ms"]["object_depth_association_ms"] >= 0.0
     assert data["timings_ms"]["context_fusion_ms"] >= 0.0
+    assert data["timings_ms"]["vlm_ms"] >= 0.0
 
 
 def test_analyze_yolo_failure_while_ocr_and_depth_succeed() -> None:
@@ -621,6 +670,7 @@ def test_models_are_initialized_once_and_reused_across_requests() -> None:
         object_detector=ObjectDetector(model_factory=_yolo_factory),
         text_recognizer=TextRecognizer(engine_factory=_ocr_factory),
         depth_estimator=DepthEstimator(pipeline_factory=_depth_factory),
+        vlm_service=VLMService(settings=Settings(), provider=_StubVLMProvider()),
     )
     client = TestClient(app)
     payload = _make_image_bytes("PNG", 200, 150)
@@ -635,3 +685,80 @@ def test_models_are_initialized_once_and_reused_across_requests() -> None:
     assert yolo_stub.predict_calls == 3
     assert ocr_stub.predict_calls == 3
     assert depth_stub.forward_calls == 3
+
+
+def test_analyze_vlm_disabled_returns_success_with_null_description() -> None:
+    """Verify VLM_ENABLED=false keeps pipeline working and sets vlm status='disabled'."""
+    client = _build_test_client(settings=Settings(vlm_enabled=False))
+    payload = _make_image_bytes("PNG", 320, 240)
+
+    response = client.post(
+        "/analyze",
+        files={"file": ("scene.png", payload, "image/png")},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    AnalyzeResponse.model_validate(data)
+
+    assert data["status"] == "success"
+    assert data["analysis"]["scene_description"] is None
+    assert data["module_status"]["vlm"] == {"status": "disabled", "error": None}
+    assert data["timings_ms"]["vlm_ms"] is None
+
+
+def test_analyze_vlm_failure_preserves_all_upstream_results() -> None:
+    """Verify VLM failure returns partial_success without losing YOLO, OCR, depth, or context."""
+    yolo_stub = _StubYOLO(
+        detections=[([10.0, 20.0, 120.0, 200.0], 0.92, 0, "person")]
+    )
+    ocr_stub = _StubPaddleOCR(
+        texts=["EXIT"],
+        scores=[0.98],
+        boxes=[[20, 30, 90, 60]],
+    )
+    failing_vlm = _StubVLMProvider(raise_exc=VLMUnavailableError("VLM service is unavailable."))
+    client = _build_test_client(
+        yolo_model=yolo_stub,
+        ocr_engine=ocr_stub,
+        vlm_provider=failing_vlm,
+    )
+    payload = _make_image_bytes("JPEG", 320, 240)
+
+    response = client.post(
+        "/analyze",
+        files={"file": ("scene.jpg", payload, "image/jpeg")},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    AnalyzeResponse.model_validate(data)
+
+    assert data["status"] == "partial_success"
+    assert data["analysis"]["scene_description"] is None
+    assert len(data["analysis"]["objects"]) == 1
+    assert len(data["analysis"]["recognized_text"]) == 1
+    assert data["analysis"]["depth"]["status"] == "success"
+    assert data["analysis"]["context"]["status"] == "success"
+    assert data["module_status"]["vlm"]["status"] == "error"
+    assert data["module_status"]["vlm"]["error"] == "VLM service is unavailable."
+
+
+def test_analyze_vlm_timeout_returns_partial_success() -> None:
+    """Verify VLM timeout returns partial_success with sanitized timeout error."""
+    failing_vlm = _StubVLMProvider(raise_exc=VLMTimeoutError("VLM request timed out."))
+    client = _build_test_client(vlm_provider=failing_vlm)
+    payload = _make_image_bytes("PNG", 200, 150)
+
+    response = client.post(
+        "/analyze",
+        files={"file": ("scene.png", payload, "image/png")},
+    )
+
+    assert response.status_code == 200
+    data = response.json()
+    AnalyzeResponse.model_validate(data)
+    assert data["status"] == "partial_success"
+    assert data["analysis"]["scene_description"] is None
+    assert data["module_status"]["vlm"]["status"] == "error"
+    assert "timed out" in data["module_status"]["vlm"]["error"].lower()
