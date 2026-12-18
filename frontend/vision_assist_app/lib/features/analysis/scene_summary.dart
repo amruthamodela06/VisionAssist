@@ -279,20 +279,20 @@ class SceneSummary {
           ? ' ${primary.firstLocation}'
           : '';
       sentences.add(
-        'There is ${_singularPhrase(primary.label)}$nearClause$locationClause.',
+        'There is ${singularPhrase(primary.label)}$nearClause$locationClause.',
       );
     } else {
       sentences.add(
-        'There are ${primary.count} ${_pluralize(primary.label)} in the image.',
+        'There are ${primary.count} ${pluralize(primary.label)} in the image.',
       );
     }
 
     if (groups.length > 1) {
       final extras = groups.skip(1).take(2).map((group) {
         if (group.count == 1) {
-          return _capitalize(_singularPhrase(group.label));
+          return _capitalize(singularPhrase(group.label));
         }
-        return '${group.count} ${_pluralize(group.label)}';
+        return '${group.count} ${pluralize(group.label)}';
       }).toList();
       final joined = extras.length == 1
           ? extras.first
@@ -308,8 +308,8 @@ class SceneSummary {
           .firstOrNull;
       if (nearGroup != null) {
         final subject = nearGroup.nearCount == 1
-            ? _capitalize(_singularPhrase(nearGroup.label))
-            : '${nearGroup.nearCount} ${_pluralize(nearGroup.label)}';
+            ? _capitalize(singularPhrase(nearGroup.label))
+            : '${nearGroup.nearCount} ${pluralize(nearGroup.label)}';
         final verb = nearGroup.nearCount == 1 ? 'appears' : 'appear';
         final location = nearGroup.nearLocation != null
             ? ' ${nearGroup.nearLocation}'
@@ -321,7 +321,8 @@ class SceneSummary {
     return sentences.join(' ');
   }
 
-  static String _singularPhrase(String label) {
+  /// Returns [label] with its article, such as `a person`.
+  static String singularPhrase(String label) {
     final trimmed = label.trim().toLowerCase();
     if (trimmed.isEmpty) return 'an object';
     const vowels = <String>{'a', 'e', 'i', 'o', 'u'};
@@ -329,7 +330,8 @@ class SceneSummary {
     return '$article $trimmed';
   }
 
-  static String _pluralize(String label) {
+  /// Returns the plural of [label], such as `people`.
+  static String pluralize(String label) {
     final trimmed = label.trim().toLowerCase();
     final irregular = _irregularPlurals[trimmed];
     if (irregular != null) return irregular;
