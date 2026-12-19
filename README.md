@@ -105,6 +105,8 @@ This project is configured strictly for **CPU-only inference** on Windows (no NV
 
 Key settings in `backend/.env.example`:
 
+- `BIND_HOST=127.0.0.1` (Docker host-side bind address; override to `0.0.0.0` only for explicit LAN dev testing)
+- `API_AUTH_ENABLED=false`, `API_KEY=` (when `API_KEY` is set or `ENVIRONMENT` is not `development`/`dev`/`local`/`test`/`testing`, `POST /analyze` requires either `X-API-Key: <API_KEY>` or `Authorization: Bearer <API_KEY>`; `GET /health` remains unauthenticated for probes. Startup fails closed if `API_AUTH_ENABLED=true` or a non-local `ENVIRONMENT` is set without `API_KEY`.)
 - `YOLO_MODEL_PATH=yolo11n.pt` (bare filenames resolve to `VisionAssist/models/yolo11n.pt`)
 - `YOLO_CONFIDENCE_THRESHOLD=0.25`
 - `YOLO_DEVICE=cpu` (enforced CPU-only)
@@ -189,7 +191,17 @@ VisionAssist includes a CPU-only Linux container setup (`python:3.11-slim-bookwo
 ### Docker Prerequisites
 
 - [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/) installed and running with the **WSL 2 Linux container** backend enabled (`wsl --install` if WSL is not yet installed on Windows).
-- Port `8000` available on `127.0.0.1`.
+- Port `8000` available on `127.0.0.1` (`docker-compose.yml` binds `127.0.0.1:8000:8000` by default via `${BIND_HOST:-127.0.0.1}:8000:8000`).
+- **Android Emulator:** Because the emulator routes `10.0.2.2` to the host's `127.0.0.1` loopback interface, the default `127.0.0.1:8000` binding preserves `http://10.0.2.2:8000` local testing without exposing port `8000` on your LAN.
+- **Explicit LAN Dev Override (Physical Device):** To expose the backend on your local network temporarily during development, override `BIND_HOST` and configure `API_KEY`:
+
+  ```powershell
+  $env:BIND_HOST="0.0.0.0"
+  $env:API_KEY="replace-with-a-strong-random-key"
+  docker compose up -d
+  ```
+
+  *(Alternatively, create a git-ignored `docker-compose.override.yml` locally to override `ports` for dev. Do not expose plaintext HTTP to untrusted networks.)*
 - Internet access on the first `/analyze` request so YOLO11n and PaddleOCR can download their pretrained CPU weights into the persistent Docker volumes.
 
 ### Docker Commands (Windows PowerShell)
@@ -261,6 +273,38 @@ Because these are named volumes, downloaded weights survive `docker compose rest
 - **First `/analyze` request takes longer or times out on client:** With `EAGER_LOAD_MODELS=false`, the first `/analyze` request downloads `yolo11n.pt` and PaddleOCR models into the volumes before running inference. Subsequent requests and restarts reuse the cached weights.
 - **Port `8000` already in use:** Stop any local `uvicorn` process or override the host port in `docker-compose.yml`.
 - **Environment overrides not picked up:** Ensure `backend\.env` exists and pass `--env-file backend\.env` to `docker compose`.
+
+### Non-Local Deployment Security (TLS Proxy & Rate Limiting)
+
+The FastAPI/Uvicorn container serves **plaintext HTTP** and runs a single-slot CPU analysis pipeline (`MAX_CONCURRENT_ANALYSES=1`). For any non-local, staging, or production deployment:
+
+1. **Keep the backend bound to `127.0.0.1:8000`** (or an internal container network) and terminate **HTTPS/TLS** in a reverse proxy (e.g., nginx, Caddy, or a cloud load balancer).
+2. **Require authentication:** Set `ENVIRONMENT=production` and a strong random `API_KEY` (the backend fails closed on startup if `API_KEY` is missing outside local/dev/test environments). Clients pass `Authorization: Bearer <API_KEY>` or `X-API-Key: <API_KEY>`.
+3. **Enforce per-client rate limiting and upload limits at the proxy** to protect the single-slot CPU pipeline from `503 service_busy` exhaustion. Example nginx snippet:
+
+   ```nginx
+   limit_req_zone $binary_remote_addr zone=analyze_limit:10m rate=6r/m;
+
+   server {
+       listen 443 ssl;
+       server_name visionassist.example.com;
+
+       ssl_certificate     /etc/ssl/certs/fullchain.pem;
+       ssl_certificate_key /etc/ssl/private/privkey.pem;
+       client_max_body_size 11m;
+
+       location = /health {
+           proxy_pass http://127.0.0.1:8000;
+       }
+
+       location = /analyze {
+           limit_req zone=analyze_limit burst=2 nodelay;
+           proxy_pass http://127.0.0.1:8000;
+           proxy_set_header Host $host;
+           proxy_set_header X-Request-ID $request_id;
+       }
+   }
+   ```
 
 ---
 

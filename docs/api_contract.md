@@ -37,6 +37,10 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
 - **Maximum size:** `10 MB` (configurable via `MAX_UPLOAD_SIZE_MB`)
 - **Maximum dimensions & pixels:** `8192x8192` and `25,000,000` total pixels (configurable via `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, `MAX_IMAGE_PIXELS`)
 - **Process concurrency limit:** `1` concurrent analysis per Uvicorn worker process by default with `5.0s` wait timeout (configurable via `MAX_CONCURRENT_ANALYSES`, `ANALYSIS_QUEUE_TIMEOUT_SECONDS`)
+- **Authentication:** Optional in local/dev/test (`API_KEY` unset); enforced whenever `API_KEY` is configured or `API_AUTH_ENABLED=true`, and **required** (fail-closed at startup) when `ENVIRONMENT` is outside `development`/`dev`/`local`/`test`/`testing`. When enabled, pass either:
+  - `Authorization: Bearer <API_KEY>`
+  - `X-API-Key: <API_KEY>`
+  *(If both headers are provided, both must match. `GET /health` remains unauthenticated for health checks.)*
 
 ### Success Response (`200 OK`, `status: "success"`)
 
@@ -210,6 +214,7 @@ All handled input-validation and capacity errors return a standardized `ErrorRes
 | `400 Bad Request` | `empty_file` | Uploaded file is 0 bytes. |
 | `400 Bad Request` | `invalid_image` | Uploaded bytes cannot be decoded as a valid image. |
 | `400 Bad Request` | `image_dimensions_exceeded` | Image width, height, or pixel count exceeds `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, or `MAX_IMAGE_PIXELS`. |
+| `401 Unauthorized` | `unauthorized` | API authentication is enabled and credentials (`Authorization: Bearer` or `X-API-Key`) are missing, malformed, or invalid. Includes `WWW-Authenticate: Bearer`. |
 | `413 Content Too Large` | `payload_too_large` | Upload exceeds `MAX_UPLOAD_SIZE_MB`. |
 | `415 Unsupported Media Type` | `unsupported_media_type` | Declared content type or decoded image format is not JPEG/PNG/WebP. |
 | `500 Internal Server Error` | `internal_server_error` | Unhandled server error. |

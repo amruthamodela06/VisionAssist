@@ -7,9 +7,10 @@ from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
+_LOCAL_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
 load_dotenv(_BACKEND_DIR / ".env")
 
 
@@ -39,6 +40,10 @@ class Settings(BaseModel):
 
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=8000, ge=1, le=65535)
+
+    # API authentication (automatically enabled when api_key is set; required outside local/dev/test)
+    api_auth_enabled: bool = Field(default=False)
+    api_key: str | None = Field(default=None, repr=False)
 
     cors_origins: list[str] = Field(
         default_factory=lambda: [
@@ -148,6 +153,32 @@ class Settings(BaseModel):
             )
         return normalized
 
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def normalize_api_key(cls, value: str | None) -> str | None:
+        """Strip whitespace from API_KEY and treat empty values as unset."""
+        if value is None:
+            return None
+        cleaned = str(value).strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def validate_api_auth_config(self) -> Settings:
+        """Fail closed when auth is enabled or running outside local/dev/test without an API key."""
+        normalized_env = self.environment.strip().lower()
+        if self.api_auth_enabled and not self.api_key:
+            raise ValueError("API_KEY must be configured when API_AUTH_ENABLED is true.")
+        if normalized_env not in _LOCAL_ENVIRONMENTS and not self.api_key:
+            raise ValueError(
+                f"API_KEY must be configured when ENVIRONMENT='{self.environment}'."
+            )
+        return self
+
+    @property
+    def is_api_auth_enabled(self) -> bool:
+        """Return True when POST /analyze requires API key / bearer authentication."""
+        return self.api_auth_enabled or bool(self.api_key)
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size in bytes."""
@@ -179,6 +210,8 @@ class Settings(BaseModel):
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             host=os.getenv("HOST", "127.0.0.1"),
             port=int(os.getenv("PORT", "8000")),
+            api_auth_enabled=_parse_bool(os.getenv("API_AUTH_ENABLED"), default=False),
+            api_key=os.getenv("API_KEY"),
             cors_origins=_parse_csv(os.getenv("CORS_ORIGINS"), default_origins),
             max_upload_size_mb=int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")),
             max_image_pixels=int(os.getenv("MAX_IMAGE_PIXELS", "25000000")),

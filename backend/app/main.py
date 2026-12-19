@@ -146,7 +146,7 @@ def create_app(
         allow_origins=active_settings.cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "X-Request-ID"],
+        allow_headers=["Content-Type", "X-Request-ID", "Authorization", "X-API-Key"],
     )
 
     @application.middleware("http")

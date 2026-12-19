@@ -108,6 +108,23 @@ class ImageDimensionsExceededError(VisionAssistError):
         )
 
 
+class UnauthorizedError(VisionAssistError):
+    """Raised when a protected endpoint receives missing or invalid credentials."""
+
+    def __init__(
+        self,
+        message: str = "Authentication required.",
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            error_code="unauthorized",
+            request_id=request_id,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 class ServiceBusyError(VisionAssistError):
     """Raised when process-local analysis concurrency capacity is exhausted."""
 

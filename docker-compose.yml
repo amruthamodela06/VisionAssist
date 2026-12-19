@@ -6,14 +6,18 @@ services:
     image: visionassist-backend:phase5
     container_name: visionassist-backend
     restart: unless-stopped
+    # Bind to localhost by default so port 8000 is not exposed to the LAN.
+    # For explicit LAN dev access, override BIND_HOST (e.g. BIND_HOST=0.0.0.0) and set API_KEY.
     ports:
-      - "8000:8000"
+      - "${BIND_HOST:-127.0.0.1}:8000:8000"
     environment:
       APP_NAME: ${APP_NAME:-VisionAssist Backend}
       APP_VERSION: ${APP_VERSION:-0.1.0}
       ENVIRONMENT: ${ENVIRONMENT:-development}
       DEBUG: ${DEBUG:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      API_AUTH_ENABLED: ${API_AUTH_ENABLED:-false}
+      API_KEY: ${API_KEY:-}
       HOST: 0.0.0.0
       PORT: 8000
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080}

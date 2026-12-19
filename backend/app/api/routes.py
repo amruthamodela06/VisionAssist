@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, File, Request, UploadFile
@@ -9,7 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.core.concurrency import AnalysisConcurrencyLimiter
 from app.core.config import Settings
-from app.core.exceptions import PayloadTooLargeError
+from app.core.exceptions import PayloadTooLargeError, UnauthorizedError
 from app.schemas.response import AnalyzeResponse, HealthResponse
 from app.services.analysis_service import AnalysisService
 
@@ -67,6 +68,45 @@ async def _read_upload_bounded(
     return b"".join(chunks)
 
 
+def _constant_time_equals(provided: str, expected: str) -> bool:
+    """Compare credential strings in constant time without failing on non-ASCII input."""
+    return secrets.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def verify_api_auth(
+    request: Request,
+    settings: Settings = Depends(get_app_settings),
+) -> None:
+    """Enforce API-key / bearer token auth on protected routes when configured."""
+    if not settings.is_api_auth_enabled:
+        return
+
+    expected_key = settings.api_key
+    request_id = getattr(request.state, "request_id", None) or uuid.uuid4().hex
+    if not expected_key:
+        raise UnauthorizedError(message="Authentication is misconfigured.", request_id=request_id)
+
+    authorization = request.headers.get("Authorization")
+    x_api_key = request.headers.get("X-API-Key")
+
+    provided_any = False
+    if authorization is not None:
+        provided_any = True
+        parts = authorization.strip().split(None, 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer" or not parts[1].strip():
+            raise UnauthorizedError(message="Invalid authorization credentials.", request_id=request_id)
+        if not _constant_time_equals(parts[1].strip(), expected_key):
+            raise UnauthorizedError(message="Invalid API credentials.", request_id=request_id)
+
+    if x_api_key is not None:
+        provided_any = True
+        if not _constant_time_equals(x_api_key.strip(), expected_key):
+            raise UnauthorizedError(message="Invalid API credentials.", request_id=request_id)
+
+    if not provided_any:
+        raise UnauthorizedError(message="Authentication required.", request_id=request_id)
+
+
 @router.get("/health", response_model=HealthResponse, tags=["System"])
 async def health_check(settings: Settings = Depends(get_app_settings)) -> HealthResponse:
     """Return service health status and version metadata."""
@@ -77,7 +117,12 @@ async def health_check(settings: Settings = Depends(get_app_settings)) -> Health
     )
 
 
-@router.post("/analyze", response_model=AnalyzeResponse, tags=["Analysis"])
+@router.post(
+    "/analyze",
+    response_model=AnalyzeResponse,
+    tags=["Analysis"],
+    dependencies=[Depends(verify_api_auth)],
+)
 async def analyze_image(
     request: Request,
     file: UploadFile = File(..., description="Image file (JPEG, JPG, PNG, or WebP)."),
