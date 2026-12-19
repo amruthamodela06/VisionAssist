@@ -249,6 +249,18 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
     }
   }
 
+  /// Cancels an active analysis request and returns the user to image review.
+  void cancelSubmission() {
+    final current = state;
+    if (current is! SubmittingImage) {
+      return;
+    }
+
+    _operation++;
+    _cancelInFlightUpload('Analysis cancelled by user.');
+    state = ImageReady(current.image);
+  }
+
   /// Opens system settings so the user can allow camera access.
   Future<void> openSettings() => ref.read(cameraGatewayProvider).openSettings();
 

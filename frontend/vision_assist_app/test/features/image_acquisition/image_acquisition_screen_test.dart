@@ -167,6 +167,72 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Cancel Analysis button cancels active token, fits 2.5x text, and allows retry',
+    (tester) async {
+      final semanticsHandle = tester.ensureSemantics();
+
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      repository.throwOnCancel = true;
+      repository.gate = Completer<void>();
+
+      await openFromHome(tester, 'Start Camera Analysis', textScale: 2.5);
+      await tapButton(tester, 'Take Photo');
+      await tester.pumpAndSettle();
+
+      await tapButton(tester, 'Analyze Image');
+      await tester.pump();
+
+      expect(find.text('Analyzing image...'), findsOneWidget);
+      final cancelTextFinder = find.text('Cancel Analysis');
+      expect(cancelTextFinder, findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      final semantics = tester.getSemantics(cancelTextFinder);
+      expect(semantics.flagsCollection.isButton, isTrue);
+      expect(
+        semantics.hint,
+        'Cancels the active image analysis and returns to image review',
+      );
+      semanticsHandle.dispose();
+      final buttonSize = tester.getSize(
+        find.ancestor(
+          of: cancelTextFinder,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget.runtimeType.toString() == 'SecondaryActionButton',
+          ),
+        ),
+      );
+      expect(buttonSize.height, greaterThanOrEqualTo(48));
+
+      final firstToken = repository.cancelTokens.single!;
+      await tester.ensureVisible(cancelTextFinder);
+      await tester.pump();
+      await tester.tap(cancelTextFinder);
+      await tester.pumpAndSettle();
+
+      expect(firstToken.isCancelled, isTrue);
+      expect(find.text('Photo ready to analyze.'), findsOneWidget);
+      expect(find.text('Analysis was cancelled.'), findsNothing);
+      expect(files.deletedPaths, isEmpty);
+
+      // Re-submitting uses a fresh token and succeeds.
+      repository.throwOnCancel = false;
+      repository.gate = null;
+      await tapButton(tester, 'Analyze Image');
+      await tester.pumpAndSettle();
+
+      expect(repository.cancelTokens, hasLength(2));
+      expect(repository.cancelTokens.last!.isCancelled, isFalse);
+      expect(find.text('Scene description'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('camera and review screens fit large text on a small phone', (
     tester,
   ) async {

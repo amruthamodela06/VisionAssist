@@ -102,6 +102,13 @@ class _ImageAcquisitionScreenState
               message: 'Analyzing image...',
               detail: 'This can take a few minutes.',
             ),
+            const SizedBox(height: AppSpacing.md),
+            SecondaryActionButton(
+              label: 'Cancel Analysis',
+              icon: Icons.cancel_outlined,
+              semanticHint: 'Cancels the active image analysis and returns to image review',
+              onPressed: _controller.cancelSubmission,
+            ),
           ],
         ),
       ),
