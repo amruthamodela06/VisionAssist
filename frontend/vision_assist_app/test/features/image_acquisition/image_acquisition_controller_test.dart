@@ -584,5 +584,109 @@ void main() {
         expect(files.deletedPaths, ['/fake/photo.jpg']);
       },
     );
+
+    test('cancelSubmission cancels active token, keeps image ready, and allows retry', () async {
+      await controller.startCamera();
+      await controller.capture();
+      repository.throwOnCancel = true;
+      repository.gate = Completer<void>();
+
+      final firstSubmission = controller.submit();
+      final firstToken = repository.cancelTokens.single!;
+      expect(controller.state, isA<SubmittingImage>());
+
+      controller.cancelSubmission();
+      await expectLater(firstSubmission, completes);
+
+      expect(firstToken.isCancelled, isTrue);
+      expect(controller.state, isA<ImageReady>());
+      expect((controller.state as ImageReady).error, isNull);
+      expect(files.deletedPaths, isEmpty);
+
+      // Calling cancelSubmission when not submitting is a no-op.
+      controller.cancelSubmission();
+      expect(controller.state, isA<ImageReady>());
+
+      // Re-submitting uses a fresh CancelToken and completes cleanly.
+      repository.throwOnCancel = false;
+      repository.gate = null;
+      await controller.submit();
+
+      expect(repository.cancelTokens, hasLength(2));
+      expect(repository.cancelTokens.last!.isCancelled, isFalse);
+      expect(controller.state, isA<AnalysisComplete>());
+    });
+
+    test(
+      'cancelSubmission ignores late repository success after user cancels',
+      () async {
+        await controller.startCamera();
+        await controller.capture();
+        final gate = Completer<void>();
+        repository.gate = gate;
+
+        final submission = controller.submit();
+        controller.cancelSubmission();
+        expect(controller.state, isA<ImageReady>());
+
+        gate.complete();
+        await expectLater(submission, completes);
+
+        expect(controller.state, isA<ImageReady>());
+        expect(files.deletedPaths, isEmpty);
+      },
+    );
+
+    test('cancelSubmission cancels active token, keeps image ready, and allows retry', () async {
+      await controller.startCamera();
+      await controller.capture();
+      repository.throwOnCancel = true;
+      repository.gate = Completer<void>();
+
+      final firstSubmission = controller.submit();
+      final firstToken = repository.cancelTokens.single!;
+      expect(controller.state, isA<SubmittingImage>());
+
+      controller.cancelSubmission();
+      await expectLater(firstSubmission, completes);
+
+      expect(firstToken.isCancelled, isTrue);
+      expect(controller.state, isA<ImageReady>());
+      expect((controller.state as ImageReady).error, isNull);
+      expect(files.deletedPaths, isEmpty);
+
+      // Calling cancelSubmission when not submitting is a no-op.
+      controller.cancelSubmission();
+      expect(controller.state, isA<ImageReady>());
+
+      // Re-submitting uses a fresh CancelToken and completes cleanly.
+      repository.throwOnCancel = false;
+      repository.gate = null;
+      await controller.submit();
+
+      expect(repository.cancelTokens, hasLength(2));
+      expect(repository.cancelTokens.last!.isCancelled, isFalse);
+      expect(controller.state, isA<AnalysisComplete>());
+    });
+
+    test(
+      'cancelSubmission ignores late repository success after user cancels',
+      () async {
+        await controller.startCamera();
+        await controller.capture();
+        final gate = Completer<void>();
+        repository.gate = gate;
+
+        final submission = controller.submit();
+        controller.cancelSubmission();
+        expect(controller.state, isA<ImageReady>());
+
+        gate.complete();
+        await expectLater(submission, completes);
+
+        expect(controller.state, isA<ImageReady>());
+        expect(files.deletedPaths, isEmpty);
+      },
+    );
   });
 }
