@@ -120,29 +120,35 @@ class AppSettings {
 
   /// Resolves effective [ApiConfig], preferring a valid [customApiBaseUrl]
   /// when present and falling back to [fallback] or `ApiConfig.fromEnvironment()`.
-  ApiConfig toApiConfig({ApiConfig? fallback, bool allowHttp = !kReleaseMode}) {
-    final baseConfig = fallback ?? ApiConfig.fromEnvironment();
+  ApiConfig toApiConfig({
+    ApiConfig? fallback,
+    bool allowHttp = !kReleaseMode,
+    @visibleForTesting ApiConfig Function()? fallbackFromEnvironment,
+  }) {
     final validated = ApiConfig.validateCustomBaseUrl(
       customApiBaseUrl,
       allowHttp: allowHttp,
     );
-    if (validated == null) {
-      return baseConfig;
+    if (validated != null) {
+      if (fallback == null) {
+        return ApiConfig(baseUrl: validated);
+      }
+      return ApiConfig(
+        baseUrl: validated,
+        healthEndpoint: fallback.healthEndpoint,
+        analyzeEndpoint: fallback.analyzeEndpoint,
+        analyzeFileField: fallback.analyzeFileField,
+        maxUploadSizeBytes: fallback.maxUploadSizeBytes,
+        maxImageWidth: fallback.maxImageWidth,
+        maxImageHeight: fallback.maxImageHeight,
+        maxImagePixels: fallback.maxImagePixels,
+        allowedMimeTypes: fallback.allowedMimeTypes,
+        connectTimeout: fallback.connectTimeout,
+        sendTimeout: fallback.sendTimeout,
+        receiveTimeout: fallback.receiveTimeout,
+      );
     }
-    return ApiConfig(
-      baseUrl: validated,
-      healthEndpoint: baseConfig.healthEndpoint,
-      analyzeEndpoint: baseConfig.analyzeEndpoint,
-      analyzeFileField: baseConfig.analyzeFileField,
-      maxUploadSizeBytes: baseConfig.maxUploadSizeBytes,
-      maxImageWidth: baseConfig.maxImageWidth,
-      maxImageHeight: baseConfig.maxImageHeight,
-      maxImagePixels: baseConfig.maxImagePixels,
-      allowedMimeTypes: baseConfig.allowedMimeTypes,
-      connectTimeout: baseConfig.connectTimeout,
-      sendTimeout: baseConfig.sendTimeout,
-      receiveTimeout: baseConfig.receiveTimeout,
-    );
+    return fallback ?? (fallbackFromEnvironment ?? ApiConfig.fromEnvironment)();
   }
 
   AppSettings copyWith({
