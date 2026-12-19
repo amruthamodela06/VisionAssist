@@ -241,6 +241,48 @@ def _build_test_client(
 # Phase 1 baseline validation tests (preserved with mocked models)
 # ---------------------------------------------------------------------------
 
+def test_missing_file_returns_error_response() -> None:
+    client = _build_test_client()
+    response = client.post("/analyze")
+
+    assert response.status_code == 422
+
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["error_code"] == "validation_error"
+    assert body["message"]
+    assert body["request_id"]
+    assert response.headers["X-Request-ID"] == body["request_id"]
+
+
+def test_unknown_route_returns_error_response() -> None:
+    client = _build_test_client()
+    response = client.get("/unknown-route")
+
+    assert response.status_code == 404
+
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["error_code"] == "not_found"
+    assert body["message"]
+    assert body["request_id"]
+    assert response.headers["X-Request-ID"] == body["request_id"]
+
+
+def test_unsupported_method_returns_error_response() -> None:
+    client = _build_test_client()
+    response = client.get("/analyze")
+
+    assert response.status_code == 405
+
+    body = response.json()
+    assert body["status"] == "error"
+    assert body["error_code"] == "method_not_allowed"
+    assert body["message"]
+    assert body["request_id"]
+    assert response.headers["X-Request-ID"] == body["request_id"]
+    assert "POST" in response.headers["Allow"]
+
 
 def test_analyze_valid_jpeg_returns_actual_metadata_and_schema() -> None:
     """Verify valid JPEG upload returns actual dimensions, format, and Phase 3 schema."""

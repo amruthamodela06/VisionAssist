@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+
 from fastapi import FastAPI, Request, status
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 logger = logging.getLogger("visionassist.exceptions")
 
@@ -191,6 +194,50 @@ def register_exception_handlers(app: FastAPI) -> None:
             },
         )
 
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+
+        return JSONResponse(
+            status_code=422,
+            headers={"X-Request-ID": request_id} if request_id else None,
+            content={
+                "request_id": request_id,
+                "status": "error",
+                "error_code": "validation_error",
+                "message": "Request validation failed.",
+            },
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(
+        request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
+        request_id = getattr(request.state, "request_id", None)
+
+        error_code, message = {
+            404: ("not_found", "Not Found"),
+            405: ("method_not_allowed", "Method Not Allowed"),
+        }.get(exc.status_code, ("http_error", "HTTP request failed."))
+
+        headers = dict(exc.headers or {})
+        if request_id:
+            headers["X-Request-ID"] = request_id
+
+        return JSONResponse(
+            status_code=exc.status_code,
+            headers=headers,
+            content={
+                "request_id": request_id,
+                "status": "error",
+                "error_code": error_code,
+                "message": message,
+            },
+        )
     @app.exception_handler(Exception)
     async def handle_unexpected_error(
         request: Request,
