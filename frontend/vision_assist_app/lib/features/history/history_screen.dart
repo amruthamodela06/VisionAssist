@@ -96,7 +96,19 @@ class HistoryScreen extends ConsumerWidget {
     AnalysisHistoryEntry entry,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
-    await controller.deleteEntry(entry.id);
+    try {
+      await controller.deleteEntry(entry.id);
+    } catch (_) {
+      if (!context.mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('Could not remove analysis from history.'),
+          ),
+        );
+      return;
+    }
     if (!context.mounted) return;
     messenger
       ..hideCurrentSnackBar()
@@ -138,7 +150,17 @@ class HistoryScreen extends ConsumerWidget {
     );
 
     if (confirmed != true || !context.mounted) return;
-    await controller.clearAll();
+    try {
+      await controller.clearAll();
+    } catch (_) {
+      if (!context.mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Could not clear analysis history.')),
+        );
+      return;
+    }
     if (!context.mounted) return;
     messenger
       ..hideCurrentSnackBar()

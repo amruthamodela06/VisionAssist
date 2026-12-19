@@ -70,6 +70,23 @@ class AnalysisHistoryEntry {
   String get previewDescription =>
       SceneSummary.fromResponse(response).description;
 
+  AnalysisHistoryEntry copyWith({
+    String? id,
+    DateTime? createdAt,
+    ImageSourceType? source,
+    String? imagePath,
+    bool clearImagePath = false,
+    AnalyzeResponse? response,
+  }) {
+    return AnalysisHistoryEntry(
+      id: id ?? this.id,
+      createdAt: createdAt ?? this.createdAt,
+      source: source ?? this.source,
+      imagePath: clearImagePath ? null : (imagePath ?? this.imagePath),
+      response: response ?? this.response,
+    );
+  }
+
   Map<String, dynamic> toJson() {
     return <String, dynamic>{
       'id': id,

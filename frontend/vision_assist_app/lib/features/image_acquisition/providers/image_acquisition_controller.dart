@@ -28,6 +28,7 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
   CameraSession? _session;
   CancelToken? _activeCancelToken;
   ImageInput? _retainedImage;
+  Future<void>? _pendingHistorySave;
 
   /// Identifies the latest operation, so late results from others are ignored.
   int _operation = 0;
@@ -43,9 +44,19 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
       _cancelInFlightUpload('Image acquisition disposed.');
       final retained = _retainedImage;
       _retainedImage = null;
+      final pendingSave = _pendingHistorySave;
+      _pendingHistorySave = null;
       unawaited(_releaseCamera());
       if (retained != null) {
-        unawaited(files.deleteCapture(retained));
+        if (pendingSave == null) {
+          unawaited(files.deleteCapture(retained));
+        } else {
+          unawaited(
+            pendingSave.catchError((Object _) {}).whenComplete(() {
+              return files.deleteCapture(retained);
+            }),
+          );
+        }
       }
     });
     return const AcquisitionLoading('Getting ready...');
@@ -220,12 +231,30 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
         );
         return;
       }
+      if (!_isCurrent(operation)) return;
+      final saveFuture = ref
+          .read(analysisHistoryProvider.notifier)
+          .recordAnalysis(
+            image: image,
+            response: response,
+            shouldCommit: () => _isCurrent(operation),
+          );
+      final previousSave = _pendingHistorySave;
+      final trackedSave = previousSave == null
+          ? saveFuture
+          : previousSave.catchError((Object _) {}).then((_) => saveFuture);
+      _pendingHistorySave = trackedSave;
+      try {
+        await saveFuture;
+      } catch (_) {
+        // History persistence errors should never block displaying results.
+      } finally {
+        if (identical(_pendingHistorySave, trackedSave)) {
+          _pendingHistorySave = null;
+        }
+      }
+      if (!_isCurrent(operation)) return;
       state = AnalysisComplete(image, response);
-      unawaited(
-        ref
-            .read(analysisHistoryProvider.notifier)
-            .recordAnalysis(image: image, response: response),
-      );
     } on RequestCancelledException {
       if (!_isCurrent(operation)) return;
       state = ImageReady(image);
@@ -352,9 +381,14 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
   }
 
   Future<void> _deleteCapture(ImageInput? image) async {
-    if (image != null) {
-      await ref.read(imageFileServiceProvider).deleteCapture(image);
+    if (image == null) return;
+    final pendingSave = _pendingHistorySave;
+    if (pendingSave != null) {
+      try {
+        await pendingSave;
+      } catch (_) {}
     }
+    await ref.read(imageFileServiceProvider).deleteCapture(image);
   }
 
   Future<void> _deleteRawPath(ImageFileService files, String? path) async {
