@@ -32,6 +32,66 @@ def _mock_client(handler: Any, base_url: str = "http://localhost:11434") -> http
 # OllamaVLMProvider unit tests
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("url", [
+    "http://localhost:11434",
+    "http://127.0.0.1:11434",
+    "http://[::1]:11434",
+    "http://host.docker.internal:11434",
+    "https://vlm.example.com",
+])
+def test_vlm_allowed_urls(url: str) -> None:
+    assert Settings(vlm_base_url=url).vlm_base_url == url
+
+
+@pytest.mark.parametrize("url", [
+    "http://vlm.example.com",
+    "http://192.168.1.50:11434",
+    "http://localhost.example.com",
+])
+def test_vlm_rejects_remote_http_without_opt_in(url: str) -> None:
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        Settings(vlm_base_url=url)
+
+
+@pytest.mark.parametrize("url", ["", "ftp://example.com", "https://"])
+def test_vlm_rejects_invalid_urls(url: str) -> None:
+    with pytest.raises(ValueError):
+        Settings(vlm_base_url=url)
+
+
+def test_vlm_remote_http_explicit_opt_in() -> None:
+    url = "http://vlm.example.com"
+    settings = Settings(
+        vlm_base_url=url,
+        vlm_allow_insecure_http=True,
+    )
+    assert settings.vlm_base_url == url
+
+
+def test_vlm_http_opt_in_from_environment(monkeypatch) -> None:
+    monkeypatch.setenv("VLM_BASE_URL", "http://vlm.example.com")
+    monkeypatch.setenv("VLM_ALLOW_INSECURE_HTTP", "false")
+
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        Settings.from_env()
+
+    monkeypatch.setenv("VLM_ALLOW_INSECURE_HTTP", "true")
+    assert Settings.from_env().vlm_allow_insecure_http is True
+
+
+def test_vlm_provider_rejects_remote_http_override() -> None:
+    with pytest.raises(ValueError, match="requires HTTPS"):
+        OllamaVLMProvider(base_url="http://vlm.example.com")
+
+
+def test_vlm_provider_rejects_insecure_client_override() -> None:
+    with _mock_client(
+        lambda request: httpx.Response(200),
+        base_url="http://vlm.example.com",
+    ) as client:
+        with pytest.raises(ValueError, match="requires HTTPS"):
+            OllamaVLMProvider(http_client=client)
+
 
 def test_ollama_provider_success_and_payload_structure() -> None:
     """Verify /api/chat payload structure, Base64 image, and response parsing."""

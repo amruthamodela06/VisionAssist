@@ -61,12 +61,18 @@ To ensure consistent Android builds across all team members on Windows, use the 
   ```powershell
   flutter run
   ```
-- **Physical Android Device** (same Wi-Fi / LAN as backend host):
+- **Physical Android Device (LAN opt-in):**
+  Add your PC's exact LAN IP as a `<domain>` inside the debug
+  `network_security_config.xml` domain configuration locally.
+
   ```powershell
   flutter run --dart-define=API_BASE_URL=http://<YOUR_PC_LAN_IP>:8000
   ```
 
-Cleartext `http://` traffic is permitted **only in debug builds** via `android/app/src/debug/res/xml/network_security_config.xml`. Release builds enforce HTTPS.
+  Do not commit machine-specific LAN addresses.
+
+Debug cleartext is restricted to explicitly allowed hosts.
+Release and profile builds require an HTTPS `API_BASE_URL`.
 
 ## Local Machine Troubleshooting
 

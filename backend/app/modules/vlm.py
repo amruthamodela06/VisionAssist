@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from app.core.config import Settings
+from app.core.config import Settings, normalize_vlm_base_url
 from app.core.exceptions import (
     VLMError,
     VLMResponseError,
@@ -64,9 +64,16 @@ class OllamaVLMProvider(BaseVLMProvider):
     ) -> None:
         active_settings = settings or Settings()
         self._model = (model if model is not None else active_settings.vlm_model).strip()
-        self._base_url = (
-            base_url if base_url is not None else active_settings.vlm_base_url
-        ).strip().rstrip("/")
+        self._base_url = normalize_vlm_base_url(
+            base_url if base_url is not None else active_settings.vlm_base_url,
+            allow_insecure_http=active_settings.vlm_allow_insecure_http,
+        )
+
+        if http_client is not None:
+            normalize_vlm_base_url(
+                str(http_client.base_url),
+                allow_insecure_http=active_settings.vlm_allow_insecure_http,
+            )
         self._timeout_seconds = (
             timeout_seconds
             if timeout_seconds is not None

@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from ipaddress import ip_address
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(_BACKEND_DIR / ".env")
@@ -26,6 +28,31 @@ def _parse_csv(value: str | None, default: list[str]) -> list[str]:
         return default
     items = [item.strip() for item in value.split(",") if item.strip()]
     return items or default
+
+def normalize_vlm_base_url(
+    value: str, *, allow_insecure_http: bool = False
+) -> str:
+    cleaned = value.strip().rstrip("/")
+    parsed = urlsplit(cleaned)
+    host = parsed.hostname
+
+    if parsed.scheme not in {"http", "https"} or not host:
+        raise ValueError("VLM_BASE_URL must be a valid HTTP or HTTPS URL.")
+
+    is_local = host in {"localhost", "host.docker.internal"}
+
+    try:
+        is_local = is_local or ip_address(host).is_loopback
+    except ValueError:
+        pass
+
+    if parsed.scheme == "http" and not is_local and not allow_insecure_http:
+        raise ValueError(
+            "Remote VLM_BASE_URL requires HTTPS or "
+            "VLM_ALLOW_INSECURE_HTTP=true."
+        )
+
+    return cleaned
 
 
 class Settings(BaseModel):
@@ -101,6 +128,7 @@ class Settings(BaseModel):
     vlm_enabled: bool = Field(default=True)
     vlm_provider: str = Field(default="ollama")
     vlm_model: str = Field(default="moondream:latest")
+    vlm_allow_insecure_http: bool = Field(default=False)
     vlm_base_url: str = Field(default="http://localhost:11434")
     vlm_timeout_seconds: float = Field(default=180.0, gt=0.0, le=600.0)
     vlm_max_tokens: int = Field(default=160, ge=16, le=1024)
@@ -120,12 +148,11 @@ class Settings(BaseModel):
 
     @field_validator("vlm_base_url")
     @classmethod
-    def validate_vlm_base_url(cls, value: str) -> str:
-        """Normalize VLM base URL and validate scheme."""
-        cleaned = value.strip().rstrip("/")
-        if not cleaned.startswith(("http://", "https://")):
-            raise ValueError("VLM_BASE_URL must start with 'http://' or 'https://'.")
-        return cleaned
+    def validate_vlm_base_url(cls, value: str, info: ValidationInfo) -> str:
+        return normalize_vlm_base_url(
+            value,
+            allow_insecure_http=info.data.get("vlm_allow_insecure_http", False),
+        )
 
     @field_validator("log_level")
     @classmethod
@@ -233,6 +260,9 @@ class Settings(BaseModel):
             vlm_provider=os.getenv("VLM_PROVIDER", "ollama"),
             vlm_model=os.getenv("VLM_MODEL", "moondream:latest"),
             vlm_base_url=os.getenv("VLM_BASE_URL", "http://localhost:11434"),
+                vlm_allow_insecure_http=_parse_bool(
+                os.getenv("VLM_ALLOW_INSECURE_HTTP"), default=False
+            ),
             vlm_timeout_seconds=float(os.getenv("VLM_TIMEOUT_SECONDS", "180.0")),
             vlm_max_tokens=int(os.getenv("VLM_MAX_TOKENS", "160")),
             vlm_temperature=float(os.getenv("VLM_TEMPERATURE", "0.1")),

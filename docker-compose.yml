@@ -48,6 +48,7 @@ services:
       VLM_PROVIDER: ${VLM_PROVIDER:-ollama}
       VLM_MODEL: ${VLM_MODEL:-moondream:latest}
       VLM_BASE_URL: ${VLM_BASE_URL:-http://host.docker.internal:11434}
+      VLM_ALLOW_INSECURE_HTTP: ${VLM_ALLOW_INSECURE_HTTP:-false}
       VLM_TIMEOUT_SECONDS: ${VLM_TIMEOUT_SECONDS:-180}
       VLM_MAX_TOKENS: ${VLM_MAX_TOKENS:-160}
       VLM_TEMPERATURE: ${VLM_TEMPERATURE:-0.1}

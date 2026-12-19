@@ -17,21 +17,38 @@ class ApiConfig {
     this.receiveTimeout = defaultReceiveTimeout,
   });
 
-  /// Creates an [ApiConfig] reading `--dart-define=API_BASE_URL=...` if set.
-  factory ApiConfig.fromEnvironment() {
-    final trimmed = _envBaseUrl.trim();
-    return ApiConfig(
-      baseUrl: trimmed.isEmpty ? defaultEmulatorBaseUrl : trimmed,
-    );
+  /// Creates an ApiConfig using the configured API_BASE_URL.
+  factory ApiConfig.fromEnvironment({
+    String baseUrl = _envBaseUrl,
+    bool requireHttps = !kDebugMode,
+  }) {
+    final trimmed = baseUrl.trim();
+
+    if (trimmed.isEmpty) {
+      if (requireHttps) {
+        throw ArgumentError('API_BASE_URL must be configured with HTTPS.');
+      }
+      return const ApiConfig();
+    }
+
+    final uri = Uri.tryParse(trimmed);
+
+    if (uri == null ||
+        uri.host.isEmpty ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      throw ArgumentError('API_BASE_URL must be a valid HTTP or HTTPS URL.');
+    }
+
+    if (requireHttps && uri.scheme != 'https') {
+      throw ArgumentError('API_BASE_URL must use HTTPS.');
+    }
+
+    return ApiConfig(baseUrl: trimmed);
   }
 
-  /// Default base URL reaching the host machine from an Android emulator.
   static const String defaultEmulatorBaseUrl = 'http://10.0.2.2:8000';
 
-  static const String _envBaseUrl = String.fromEnvironment(
-    'API_BASE_URL',
-    defaultValue: defaultEmulatorBaseUrl,
-  );
+  static const String _envBaseUrl = String.fromEnvironment('API_BASE_URL');
 
   static const int defaultMaxUploadSizeMb = 10;
   static const int defaultMaxUploadSizeBytes =
