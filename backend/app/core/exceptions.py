@@ -126,6 +126,41 @@ class ServiceBusyError(VisionAssistError):
         )
 
 
+class UnauthorizedError(VisionAssistError):
+    """Raised when authentication credentials are missing, malformed, invalid, or expired."""
+
+    def __init__(
+        self,
+        message: str = "Authentication credentials are missing or invalid.",
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            error_code="unauthorized",
+            request_id=request_id,
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+class RateLimitExceededError(VisionAssistError):
+    """Raised when an authentication endpoint exceeds its allowed request budget."""
+
+    def __init__(
+        self,
+        request_id: str | None = None,
+        retry_after_seconds: int = 60,
+    ) -> None:
+        retry_after = max(1, int(retry_after_seconds))
+        super().__init__(
+            message="Too many authentication attempts. Please try again later.",
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            error_code="rate_limit_exceeded",
+            request_id=request_id,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 class ObjectDetectionError(Exception):
     """Raised when YOLO object detection initialization or inference fails."""
 

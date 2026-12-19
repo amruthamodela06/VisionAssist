@@ -10,12 +10,19 @@ import '../../../shared/models/health_response.dart';
 import '../../../shared/models/image_input.dart';
 import 'analysis_repository.dart';
 
+typedef AccessTokenProvider = Future<String?> Function({bool forceRefresh});
+
 /// Dio-backed [AnalysisRepository] communicating with the VisionAssist FastAPI backend.
 class DioAnalysisRepository implements AnalysisRepository {
-  DioAnalysisRepository({required this._dio, required this._config});
+  DioAnalysisRepository({
+    required this._dio,
+    required this._config,
+    this.tokenProvider,
+  });
 
   final Dio _dio;
   final ApiConfig _config;
+  final AccessTokenProvider? tokenProvider;
 
   @override
   Future<HealthResponse> checkHealth() async {
@@ -55,35 +62,18 @@ class DioAnalysisRepository implements AnalysisRepository {
       cancelToken: cancelToken,
     );
 
-    final MultipartFile multipartFile;
     try {
-      multipartFile = await MultipartFile.fromFile(
-        input.filePath,
-        filename: input.fileName,
-        contentType: DioMediaType.parse(resolvedMimeType),
-      );
-    } on FileSystemException catch (exc) {
+      final accessToken = tokenProvider == null ? null : await tokenProvider!();
       if (cancelToken?.isCancelled ?? false) {
         throw const RequestCancelledException();
       }
-      throw _mapFileSystemException(exc);
-    }
-    final formData = FormData.fromMap(<String, dynamic>{
-      _config.analyzeFileField: multipartFile,
-    });
-
-    try {
-      final response = await _dio.post<dynamic>(
-        _config.analyzeEndpoint,
-        data: formData,
+      return await _executeAnalyzeRequest(
+        input: input,
+        resolvedMimeType: resolvedMimeType,
+        accessToken: accessToken,
         cancelToken: cancelToken,
+        allowUnauthorizedRetry: tokenProvider != null,
       );
-      final json = _requireJsonMap(
-        response.data,
-        statusCode: response.statusCode,
-        requestId: _extractRequestId(response.headers),
-      );
-      return AnalyzeResponse.fromJson(json);
     } on ApiException {
       rethrow;
     } on DioException catch (exc) {
@@ -100,6 +90,85 @@ class DioAnalysisRepository implements AnalysisRepository {
     } catch (_) {
       throw const NetworkConnectionException();
     }
+  }
+
+  Future<AnalyzeResponse> _executeAnalyzeRequest({
+    required ImageInput input,
+    required String resolvedMimeType,
+    required String? accessToken,
+    required bool allowUnauthorizedRetry,
+    CancelToken? cancelToken,
+  }) async {
+    final formData = await _buildFormData(
+      input,
+      resolvedMimeType: resolvedMimeType,
+      cancelToken: cancelToken,
+    );
+
+    try {
+      final options = (accessToken != null && accessToken.isNotEmpty)
+          ? Options(
+              headers: <String, dynamic>{
+                'Authorization': 'Bearer $accessToken',
+              },
+            )
+          : null;
+      final response = await _dio.post<dynamic>(
+        _config.analyzeEndpoint,
+        data: formData,
+        options: options,
+        cancelToken: cancelToken,
+      );
+      final json = _requireJsonMap(
+        response.data,
+        statusCode: response.statusCode,
+        requestId: _extractRequestId(response.headers),
+      );
+      return AnalyzeResponse.fromJson(json);
+    } on DioException catch (exc) {
+      if (allowUnauthorizedRetry &&
+          exc.response?.statusCode == 401 &&
+          !(cancelToken?.isCancelled ?? false) &&
+          tokenProvider != null) {
+        final refreshedToken = await tokenProvider!(forceRefresh: true);
+        if (cancelToken?.isCancelled ?? false) {
+          throw const RequestCancelledException();
+        }
+        if (refreshedToken != null && refreshedToken.isNotEmpty) {
+          return _executeAnalyzeRequest(
+            input: input,
+            resolvedMimeType: resolvedMimeType,
+            accessToken: refreshedToken,
+            cancelToken: cancelToken,
+            allowUnauthorizedRetry: false,
+          );
+        }
+      }
+      throw _mapDioException(exc, cancelToken: cancelToken);
+    }
+  }
+
+  Future<FormData> _buildFormData(
+    ImageInput input, {
+    required String resolvedMimeType,
+    CancelToken? cancelToken,
+  }) async {
+    final MultipartFile multipartFile;
+    try {
+      multipartFile = await MultipartFile.fromFile(
+        input.filePath,
+        filename: input.fileName,
+        contentType: DioMediaType.parse(resolvedMimeType),
+      );
+    } on FileSystemException catch (exc) {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const RequestCancelledException();
+      }
+      throw _mapFileSystemException(exc);
+    }
+    return FormData.fromMap(<String, dynamic>{
+      _config.analyzeFileField: multipartFile,
+    });
   }
 
   Future<String> _validateImageInput(
@@ -348,8 +417,11 @@ class DioAnalysisRepository implements AnalysisRepository {
   String _defaultErrorCodeForStatus(int statusCode) {
     return switch (statusCode) {
       400 => 'bad_request',
+      401 => 'unauthorized',
+      403 => 'forbidden',
       413 => 'payload_too_large',
       415 => 'unsupported_media_type',
+      429 => 'rate_limit_exceeded',
       503 => 'service_busy',
       >= 500 => 'internal_server_error',
       _ => 'http_error',
@@ -359,8 +431,11 @@ class DioAnalysisRepository implements AnalysisRepository {
   String _defaultMessageForStatus(int statusCode) {
     return switch (statusCode) {
       400 => 'Invalid image request.',
+      401 => 'Backend authentication failed. Check your pairing credential in Settings.',
+      403 => 'Access to this backend endpoint was denied.',
       413 => 'Uploaded image exceeds the maximum allowed size.',
       415 => 'Unsupported image media type.',
+      429 => 'Too many requests. Please wait before retrying.',
       503 => 'Analysis service is currently busy. Please retry shortly.',
       >= 500 => 'The VisionAssist server encountered an unexpected error.',
       _ => 'Request failed with HTTP status $statusCode.',

@@ -129,6 +129,24 @@ Key settings in `backend/.env.example`:
 - `VLM_PROVIDER=ollama`, `VLM_MODEL=moondream:latest`
 - `VLM_BASE_URL=http://localhost:11434` (local Windows) or `http://host.docker.internal:11434` (Docker → Windows host)
 - `VLM_TIMEOUT_SECONDS=180`, `VLM_MAX_TOKENS=160`, `VLM_TEMPERATURE=0.1`, `VLM_CONTEXT_WINDOW=2048`
+- `ENVIRONMENT=development` (`development`, `staging`, or `production`)
+- `API_AUTH_ENABLED=true`, `API_DEV_BYPASS_AUTH=false` (set `API_DEV_BYPASS_AUTH=true` only for explicit local development without tokens; `staging`/`production` fail closed if enabled or if secrets are missing/placeholder)
+- `API_PAIRING_SECRET=`, `API_TOKEN_SIGNING_SECRET=` (independent high-entropy secrets `>= 32` characters, never committed or embedded in APK; generate with `.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(32))"`)
+- `API_TOKEN_TTL_SECONDS=900` (15-minute short-lived HMAC-SHA256 Bearer tokens)
+- `AUTH_SESSION_RATE_LIMIT_MAX_ATTEMPTS=10`, `AUTH_SESSION_RATE_LIMIT_WINDOW_SECONDS=60`, `TRUST_PROXY_HEADERS=false`
+- `BIND_HOST=127.0.0.1` (Docker Compose host interface binding)
+
+### Generating Backend Auth Secrets
+
+```powershell
+# Generate two independent secrets (32+ bytes entropy) for backend/.env
+.\.venv\Scripts\python.exe -c "import secrets; print('API_PAIRING_SECRET=' + secrets.token_urlsafe(32)); print('API_TOKEN_SIGNING_SECRET=' + secrets.token_urlsafe(32))"
+```
+
+### Android Emulator & Physical Device Connectivity
+
+- **Android Emulator:** Connects to `http://10.0.2.2:8000` in debug builds (permitted only in `android/app/src/debug/res/xml/network_security_config.xml`). Keep `BIND_HOST=127.0.0.1` on host Docker/Uvicorn; emulator host loopback (`10.0.2.2`) routes cleanly to host `127.0.0.1:8000` without exposing port `8000` to the LAN.
+- **Physical Android Device / Non-Local Deployment:** Terminate TLS with HTTPS (`https://...`) via a reverse proxy (Caddy/Nginx/Cloudflare Tunnel) before forwarding to `127.0.0.1:8000`. Configure the custom HTTPS URL in the Flutter app and enter the backend pairing credential at runtime in **Settings -> Backend Authentication** (stored in Android Keystore, never bundled inside the APK).
 
 ---
 
@@ -221,16 +239,17 @@ From the repository root (`VisionAssist\`):
    docker compose logs -f backend
    ```
 
-4. **Check `/health`:**
+4. **Check `/health` (unauthenticated health probe):**
 
    ```powershell
    Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -Method Get
    ```
 
-5. **Upload an image to `/analyze`:**
+5. **Exchange pairing credential for a short-lived session token & upload an image to `/analyze`:**
 
    ```powershell
-   curl.exe -X POST "http://127.0.0.1:8000/analyze" -F "file=@datasets\sample_images\test.jpg"
+   $session = Invoke-RestMethod -Uri "http://127.0.0.1:8000/auth/session" -Method Post -ContentType "application/json" -Body '{"pairing_credential":"<YOUR_API_PAIRING_SECRET>"}'
+   curl.exe -X POST "http://127.0.0.1:8000/analyze" -H "Authorization: Bearer $($session.access_token)" -F "file=@datasets\sample_images\test.jpg"
    ```
 
 6. **Run the automated unit/integration test suite inside the container:**
@@ -280,15 +299,17 @@ Interactive OpenAPI docs are available at `http://127.0.0.1:8000/docs`.
 
 See [docs/api_contract.md](docs/api_contract.md) for full schemas and [docs/architecture.md](docs/architecture.md) for backend layer details.
 
-- `GET /health` — Service health status and version (`0.1.0`).
-- `POST /analyze` — Accepts `multipart/form-data` (`file`: JPEG, JPG, PNG, or WebP up to 10 MB), validates the image in memory, runs YOLO11n and PaddleOCR sequentially on CPU, and returns detections, recognized text, per-module status, and measured `timings_ms`.
+- `GET /health` — Unauthenticated service health status and version (`0.1.0`). Returns minimal status fields only (no secrets or internal configuration).
+- `POST /auth/session` — Exchanges the configured runtime pairing credential (`API_PAIRING_SECRET`) for a short-lived (`15m`) HMAC-SHA256 Bearer token. Rate-limited per client IP.
+- `POST /analyze` — Requires `Authorization: Bearer <token>` (unless explicit local `API_DEV_BYPASS_AUTH=true`). Accepts `multipart/form-data` (`file`: JPEG, JPG, PNG, or WebP up to 10 MB), validates the image in memory, runs YOLO11n and PaddleOCR sequentially on CPU, and returns detections, recognized text, per-module status, and measured `timings_ms`.
 
 ```powershell
 # Health check
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -Method Get
 
-# Analyze an image
-curl.exe -X POST "http://127.0.0.1:8000/analyze" -F "file=@..\datasets\sample_images\test.jpg"
+# Mint a short-lived Bearer token and analyze an image
+$session = Invoke-RestMethod -Uri "http://127.0.0.1:8000/auth/session" -Method Post -ContentType "application/json" -Body '{"pairing_credential":"<YOUR_API_PAIRING_SECRET>"}'
+curl.exe -X POST "http://127.0.0.1:8000/analyze" -H "Authorization: Bearer $($session.access_token)" -F "file=@..\datasets\sample_images\test.jpg"
 ```
 
 ---

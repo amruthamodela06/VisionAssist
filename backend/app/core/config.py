@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -9,10 +10,19 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, SecretStr, ValidationInfo, field_validator, model_validator
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(_BACKEND_DIR / ".env")
+_LOCAL_ENVIRONMENTS = frozenset({"development", "dev", "local", "test", "testing"})
+_MIN_SECRET_LENGTH = 32
+_PLACEHOLDER_SECRET_MARKERS = (
+    "replace-with",
+    "changeme",
+    "placeholder",
+    "example-secret",
+    "your-secret",
+)
 
 
 def _parse_bool(value: str | None, default: bool = False) -> bool:
@@ -20,6 +30,28 @@ def _parse_bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_optional_bool(value: str | None) -> bool | None:
+    """Parse an optional boolean environment variable, returning None when blank."""
+    if value is None or not value.strip():
+        return None
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"Invalid boolean environment value '{value}'.")
+
+
+def _parse_optional_secret(value: str | None) -> SecretStr | None:
+    """Parse an optional secret environment variable without retaining whitespace."""
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        return None
+    return SecretStr(stripped)
 
 
 def _parse_csv(value: str | None, default: list[str]) -> list[str]:
@@ -66,6 +98,18 @@ class Settings(BaseModel):
 
     host: str = Field(default="127.0.0.1")
     port: int = Field(default=8000, ge=1, le=65535)
+
+    # API Authentication & Session Security (issue #66 / BUG-005)
+    api_auth_enabled: bool | None = Field(default=None)
+    api_dev_bypass_auth: bool = Field(default=False)
+    api_token_signing_secret: SecretStr | None = Field(default=None, repr=False)
+    api_pairing_secret: SecretStr | None = Field(default=None, repr=False)
+    api_token_ttl_seconds: int = Field(default=900, ge=60, le=3600)
+    api_token_issuer: str = Field(default="visionassist-backend", min_length=1, max_length=128)
+    api_token_audience: str = Field(default="visionassist-mobile", min_length=1, max_length=128)
+    auth_session_rate_limit_max_attempts: int = Field(default=10, ge=1, le=1000)
+    auth_session_rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    trust_proxy_headers: bool = Field(default=False)
 
     cors_origins: list[str] = Field(
         default_factory=lambda: [
@@ -176,6 +220,72 @@ class Settings(BaseModel):
         return normalized
 
     @property
+    def is_local_environment(self) -> bool:
+        """Return whether ENVIRONMENT designates local development or test execution."""
+        return self.environment.strip().lower() in _LOCAL_ENVIRONMENTS
+
+    @property
+    def is_api_auth_enabled(self) -> bool:
+        """Return whether Bearer authentication is active for protected endpoints."""
+        if self.is_local_environment and self.api_dev_bypass_auth and self.api_auth_enabled is not True:
+            return False
+        return True
+
+    def validate_auth_secrets(self) -> None:
+        """Ensure signing and pairing secrets are configured, strong, and distinct."""
+        signing = self.api_token_signing_secret.get_secret_value().strip() if self.api_token_signing_secret else ""
+        pairing = self.api_pairing_secret.get_secret_value().strip() if self.api_pairing_secret else ""
+        for env_name, raw in (
+            ("API_TOKEN_SIGNING_SECRET", signing),
+            ("API_PAIRING_SECRET", pairing),
+        ):
+            if len(raw) < _MIN_SECRET_LENGTH:
+                raise ValueError(
+                    f"{env_name} must be configured with at least {_MIN_SECRET_LENGTH} characters."
+                )
+            lowered = raw.lower()
+            if any(marker in lowered for marker in _PLACEHOLDER_SECRET_MARKERS):
+                raise ValueError(f"{env_name} cannot use a placeholder value.")
+        if hmac.compare_digest(signing.encode("utf-8"), pairing.encode("utf-8")):
+            raise ValueError(
+                "API_TOKEN_SIGNING_SECRET and API_PAIRING_SECRET must be distinct values."
+            )
+
+    def validate_startup_security(self) -> None:
+        """Fail closed at startup unless valid auth secrets or explicit local dev bypass exist."""
+        if self.is_api_auth_enabled:
+            self.validate_auth_secrets()
+
+    @model_validator(mode="after")
+    def _validate_security_policy(self) -> Settings:
+        normalized_env = self.environment.strip().lower()
+        if not normalized_env:
+            raise ValueError("ENVIRONMENT must be non-empty.")
+        self.environment = normalized_env
+
+        if self.api_dev_bypass_auth and self.api_auth_enabled is True:
+            raise ValueError("API_DEV_BYPASS_AUTH cannot be combined with API_AUTH_ENABLED=true.")
+
+        if not self.is_local_environment:
+            if self.api_dev_bypass_auth:
+                raise ValueError(
+                    "API_DEV_BYPASS_AUTH is forbidden outside local development/test environments."
+                )
+            if self.api_auth_enabled is False:
+                raise ValueError(
+                    "API_AUTH_ENABLED=false is forbidden outside local development/test environments."
+                )
+            if any(origin.strip() == "*" for origin in self.cors_origins):
+                raise ValueError("Wildcard CORS origins ('*') are forbidden in non-local deployments.")
+            self.validate_auth_secrets()
+        elif self.api_auth_enabled is True or (
+            self.api_token_signing_secret is not None or self.api_pairing_secret is not None
+        ):
+            self.validate_auth_secrets()
+
+        return self
+
+    @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size in bytes."""
         return self.max_upload_size_mb * 1024 * 1024
@@ -206,6 +316,22 @@ class Settings(BaseModel):
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             host=os.getenv("HOST", "127.0.0.1"),
             port=int(os.getenv("PORT", "8000")),
+            api_auth_enabled=_parse_optional_bool(os.getenv("API_AUTH_ENABLED")),
+            api_dev_bypass_auth=_parse_bool(os.getenv("API_DEV_BYPASS_AUTH"), default=False),
+            api_token_signing_secret=_parse_optional_secret(
+                os.getenv("API_TOKEN_SIGNING_SECRET")
+            ),
+            api_pairing_secret=_parse_optional_secret(os.getenv("API_PAIRING_SECRET")),
+            api_token_ttl_seconds=int(os.getenv("API_TOKEN_TTL_SECONDS", "900")),
+            api_token_issuer=os.getenv("API_TOKEN_ISSUER", "visionassist-backend"),
+            api_token_audience=os.getenv("API_TOKEN_AUDIENCE", "visionassist-mobile"),
+            auth_session_rate_limit_max_attempts=int(
+                os.getenv("AUTH_SESSION_RATE_LIMIT_MAX_ATTEMPTS", "10")
+            ),
+            auth_session_rate_limit_window_seconds=int(
+                os.getenv("AUTH_SESSION_RATE_LIMIT_WINDOW_SECONDS", "60")
+            ),
+            trust_proxy_headers=_parse_bool(os.getenv("TRUST_PROXY_HEADERS"), default=False),
             cors_origins=_parse_csv(os.getenv("CORS_ORIGINS"), default_origins),
             max_upload_size_mb=int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")),
             max_image_pixels=int(os.getenv("MAX_IMAGE_PIXELS", "25000000")),

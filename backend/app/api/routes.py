@@ -4,13 +4,28 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
+from app.core.auth import (
+    AuthRateLimiter,
+    issue_session_token,
+    resolve_client_ip,
+    verify_pairing_credential,
+)
 from app.core.concurrency import AnalysisConcurrencyLimiter
 from app.core.config import Settings
-from app.core.exceptions import PayloadTooLargeError
-from app.schemas.response import AnalyzeResponse, HealthResponse
+from app.core.exceptions import (
+    PayloadTooLargeError,
+    RateLimitExceededError,
+    UnauthorizedError,
+)
+from app.schemas.response import (
+    AnalyzeResponse,
+    AuthSessionRequest,
+    AuthSessionResponse,
+    HealthResponse,
+)
 from app.services.analysis_service import AnalysisService
 
 router = APIRouter()
@@ -47,6 +62,21 @@ def get_analysis_limiter(request: Request) -> AnalysisConcurrencyLimiter:
     return limiter
 
 
+def get_auth_rate_limiter(request: Request) -> AuthRateLimiter:
+    """Return the process-local rate limiter for POST /auth/session."""
+    limiter: AuthRateLimiter | None = getattr(
+        request.app.state, "auth_rate_limiter", None
+    )
+    if limiter is None:
+        settings = get_app_settings(request)
+        limiter = AuthRateLimiter(
+            max_attempts=settings.auth_session_rate_limit_max_attempts,
+            window_seconds=settings.auth_session_rate_limit_window_seconds,
+        )
+        request.app.state.auth_rate_limiter = limiter
+    return limiter
+
+
 async def _read_upload_bounded(
     upload: UploadFile,
     max_bytes: int,
@@ -74,6 +104,42 @@ async def health_check(settings: Settings = Depends(get_app_settings)) -> Health
         status="healthy",
         service=settings.app_name,
         version=settings.app_version,
+    )
+
+
+@router.post("/auth/session", response_model=AuthSessionResponse, tags=["Auth"])
+async def create_auth_session(
+    request: Request,
+    payload: AuthSessionRequest,
+    response: Response,
+    settings: Settings = Depends(get_app_settings),
+    rate_limiter: AuthRateLimiter = Depends(get_auth_rate_limiter),
+) -> AuthSessionResponse:
+    """Exchange a backend pairing credential for a short-lived HMAC Bearer token."""
+    request_id = getattr(request.state, "request_id", None) or uuid.uuid4().hex
+    client_ip = resolve_client_ip(
+        request, trust_proxy_headers=settings.trust_proxy_headers
+    )
+    allowed, retry_after = rate_limiter.check_and_record(client_ip)
+    if not allowed:
+        raise RateLimitExceededError(
+            request_id=request_id, retry_after_seconds=retry_after
+        )
+
+    if not settings.is_api_auth_enabled or not verify_pairing_credential(
+        payload.pairing_credential, settings
+    ):
+        raise UnauthorizedError(request_id=request_id)
+
+    token, expires_in = issue_session_token(
+        settings, device_id=payload.device_id
+    )
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return AuthSessionResponse(
+        access_token=token,
+        token_type="bearer",
+        expires_in=expires_in,
     )
 
 

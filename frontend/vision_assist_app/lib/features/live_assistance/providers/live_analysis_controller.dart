@@ -251,7 +251,19 @@ class LiveAnalysisController extends Notifier<LiveAnalysisState> {
         if (!_isCurrentGeneration(generation)) {
           return;
         }
-        if (_isServiceBusy(exc)) {
+        if (exc.statusCode == 401 || exc.statusCode == 403) {
+          _cancelBackoffTimer();
+          state = state.copyWith(
+            status: LiveAnalysisStatus.paused,
+            clearActiveFrame: true,
+            clearRetryAfter: true,
+            failureCount: state.failureCount + 1,
+            lastErrorMessage: exc.message,
+          );
+          unawaited(ref.read(periodicFrameProvider.notifier).pause());
+          return;
+        }
+        if (_shouldBackoff(exc)) {
           final delay = _resolveBackoff(exc.retryAfter);
           state = state.copyWith(
             status: LiveAnalysisStatus.backingOff,
@@ -335,8 +347,11 @@ class LiveAnalysisController extends Notifier<LiveAnalysisState> {
     });
   }
 
-  static bool _isServiceBusy(HttpApiException exc) =>
-      exc.statusCode == 503 || exc.errorCode == 'service_busy';
+  static bool _shouldBackoff(HttpApiException exc) =>
+      exc.statusCode == 503 ||
+      exc.errorCode == 'service_busy' ||
+      exc.statusCode == 429 ||
+      exc.errorCode == 'rate_limit_exceeded';
 
   static Duration _resolveBackoff(Duration? retryAfter) {
     if (retryAfter != null && retryAfter > Duration.zero) {

@@ -208,3 +208,18 @@ class ErrorResponse(BaseModel):
     status: str = Field(default="error")
     error_code: str
     message: str
+
+
+class AuthSessionRequest(BaseModel):
+    """Request body for establishing a short-lived Bearer session."""
+
+    pairing_credential: str = Field(..., min_length=1, max_length=512, repr=False)
+    device_id: str | None = Field(default=None, max_length=64)
+
+
+class AuthSessionResponse(BaseModel):
+    """Short-lived Bearer token issued for authorized analysis requests."""
+
+    access_token: str = Field(..., repr=False)
+    token_type: Literal["bearer"] = Field(default="bearer")
+    expires_in: int = Field(..., ge=1)

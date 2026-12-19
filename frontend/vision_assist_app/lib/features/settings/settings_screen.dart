@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants/app_spacing.dart';
+import '../../core/errors/api_exceptions.dart';
 import '../../shared/widgets/app_scaffold.dart';
 import '../../shared/widgets/app_section_card.dart';
 import '../../shared/widgets/error_state_view.dart';
@@ -11,6 +12,7 @@ import '../../shared/widgets/primary_action_button.dart';
 import '../../shared/widgets/secondary_action_button.dart';
 import '../analysis/data/speech_gateway.dart';
 import '../analysis/providers/speech_controller.dart';
+import '../auth/providers/backend_auth_provider.dart';
 import '../image_acquisition/data/camera_gateway.dart';
 import '../live_assistance/providers/live_capture_config.dart';
 import 'domain/app_settings.dart';
@@ -49,6 +51,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final settings = ref.watch(appSettingsProvider);
     final settingsController = ref.read(appSettingsProvider.notifier);
+    final authState = ref.watch(backendAuthProvider);
+    final authController = ref.read(backendAuthProvider.notifier);
     final speech = ref.watch(speechProvider);
     final speechController = ref.read(speechProvider.notifier);
     final voicesAsync = ref.watch(availableSpeechVoicesProvider);
@@ -77,6 +81,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           gap,
           _buildLiveAssistanceCard(context, settings, settingsController),
+          gap,
+          _buildBackendAuthCard(context, authState, authController),
           gap,
           _buildAboutAndResetCard(context, settingsController),
         ],
@@ -300,6 +306,146 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
     );
+  }
+
+  Widget _buildBackendAuthCard(
+    BuildContext context,
+    BackendAuthState authState,
+    BackendAuthController authController,
+  ) {
+    final theme = Theme.of(context);
+    final statusLabel = !authState.isInitialized
+        ? 'Checking pairing status...'
+        : authState.hasActiveSession
+        ? 'Paired (active session)'
+        : authState.hasPairingCredential
+        ? 'Pairing credential saved'
+        : 'Not paired';
+
+    return AppSectionCard(
+      icon: Icons.key_outlined,
+      title: 'Backend Authentication',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            liveRegion: true,
+            label: 'Pairing status: $statusLabel',
+            child: ExcludeSemantics(
+              child: Text(
+                'Status: $statusLabel',
+                style: theme.textTheme.titleSmall,
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            'Enter the backend pairing credential at runtime to obtain '
+            'short-lived session tokens without storing permanent secrets in '
+            'the app package.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              height: 1.4,
+            ),
+          ),
+          if (authState.errorMessage != null) ...[
+            const SizedBox(height: AppSpacing.sm),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                authState.errorMessage!,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          PrimaryActionButton(
+            label: authState.hasPairingCredential
+                ? 'Update Pairing Credential'
+                : 'Set Pairing Credential',
+            icon: Icons.vpn_key_outlined,
+            isLoading: authState.isAuthenticating,
+            semanticHint: 'Opens a secure dialog to verify and save the backend pairing credential',
+            onPressed: authState.isAuthenticating
+                ? null
+                : () => _showPairingCredentialDialog(context, authController),
+          ),
+          if (authState.hasPairingCredential) ...[
+            const SizedBox(height: AppSpacing.sm),
+            SecondaryActionButton(
+              label: 'Clear Pairing Credential',
+              icon: Icons.delete_outline,
+              semanticHint: 'Removes the saved backend pairing credential from secure storage',
+              onPressed: authState.isAuthenticating
+                  ? null
+                  : () => _confirmClearPairing(context, authController),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showPairingCredentialDialog(
+    BuildContext context,
+    BackendAuthController authController,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _PairingCredentialDialog(authController: authController),
+    );
+    if (saved == true && mounted) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Backend pairing credential saved.')),
+        );
+    }
+  }
+
+  Future<void> _confirmClearPairing(
+    BuildContext context,
+    BackendAuthController authController,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          scrollable: true,
+          title: const Text('Clear pairing credential?'),
+          content: const Text(
+            'Analysis requests will stop authenticating until a new pairing '
+            'credential is entered.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, AppSpacing.minTouchTargetSize),
+              ),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Clear'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+    await authController.clearPairingCredential();
+    if (!mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Backend pairing credential cleared.')),
+      );
   }
 
   Widget _buildAboutAndResetCard(
@@ -850,6 +996,141 @@ class _LabeledSlider extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _PairingCredentialDialog extends StatefulWidget {
+  const _PairingCredentialDialog({required this.authController});
+
+  final BackendAuthController authController;
+
+  @override
+  State<_PairingCredentialDialog> createState() =>
+      _PairingCredentialDialogState();
+}
+
+class _PairingCredentialDialogState extends State<_PairingCredentialDialog> {
+  final TextEditingController _textController = TextEditingController();
+  bool _obscure = true;
+  bool _submitting = false;
+  String? _inlineError;
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final candidate = _textController.text.trim();
+    if (candidate.isEmpty) {
+      setState(() {
+        _inlineError = 'Enter the pairing credential provided by your backend.';
+      });
+      return;
+    }
+    setState(() {
+      _submitting = true;
+      _inlineError = null;
+    });
+    try {
+      await widget.authController.configurePairingCredential(candidate);
+      if (mounted) {
+        Navigator.of(context).pop(true);
+      }
+    } on ApiException catch (exc) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _inlineError = exc.message;
+        });
+      }
+    } on FormatException catch (exc) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _inlineError = exc.message;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _inlineError = 'Could not verify pairing credential with backend.';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      scrollable: true,
+      title: const Text('Backend Pairing Credential'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Your credential is verified with the backend and stored '
+            'in secure device storage.',
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _textController,
+            obscureText: _obscure,
+            autocorrect: false,
+            enableSuggestions: false,
+            enabled: !_submitting,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submitting ? null : _submit(),
+            decoration: InputDecoration(
+              labelText: 'Pairing credential',
+              border: const OutlineInputBorder(),
+              errorText: _inlineError,
+              suffixIcon: IconButton(
+                constraints: const BoxConstraints(
+                  minWidth: AppSpacing.minTouchTargetSize,
+                  minHeight: AppSpacing.minTouchTargetSize,
+                ),
+                tooltip: _obscure ? 'Show credential' : 'Hide credential',
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+                onPressed: _submitting
+                    ? null
+                    : () => setState(() {
+                        _obscure = !_obscure;
+                      }),
+              ),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting
+              ? null
+              : () => Navigator.of(context).pop(false),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, AppSpacing.minTouchTargetSize),
+          ),
+          onPressed: _submitting ? null : _submit,
+          child: _submitting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text('Verify & Save'),
+        ),
+      ],
     );
   }
 }
