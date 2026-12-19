@@ -64,13 +64,6 @@ class ApiConfig {
     'image/webp',
   };
 
-  static const Set<String> defaultAllowedExtensions = <String>{
-    '.jpg',
-    '.jpeg',
-    '.png',
-    '.webp',
-  };
-
   static const Duration defaultConnectTimeout = Duration(seconds: 10);
   static const Duration defaultSendTimeout = Duration(seconds: 30);
   static const Duration defaultReceiveTimeout = Duration(seconds: 210);
