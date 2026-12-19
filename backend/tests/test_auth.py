@@ -305,6 +305,8 @@ def test_cors_preflight_allows_auth_headers() -> None:
 def test_docker_compose_defaults_to_localhost_binding() -> None:
     """Verify docker-compose.yml binds 127.0.0.1:8000:8000 by default."""
     compose_path = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    if not compose_path.is_file():
+        pytest.skip("docker-compose.yml is outside the backend container build context")
     compose_text = compose_path.read_text(encoding="utf-8")
     assert '"${BIND_HOST:-127.0.0.1}:8000:8000"' in compose_text
     assert '"8000:8000"' not in compose_text
