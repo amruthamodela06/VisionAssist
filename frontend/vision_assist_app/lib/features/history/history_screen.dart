@@ -19,6 +19,7 @@ class HistoryScreen extends ConsumerWidget {
     required this.onOpenEntry,
     required this.onStartNewAnalysis,
     this.onExit,
+    this.canPop,
   });
 
   /// Invoked when the user selects a saved history item to inspect or replay.
@@ -27,65 +28,95 @@ class HistoryScreen extends ConsumerWidget {
   /// Invoked from the empty state to start a new analysis.
   final VoidCallback onStartNewAnalysis;
 
-  /// Optional exit callback used by route helpers or standalone wrappers.
+  /// Optional exit callback used by the AppBar back button and root back navigation.
   final VoidCallback? onExit;
+
+  /// Optional route-level hint indicating whether a previous route can be popped.
+  final bool? canPop;
+
+  Widget _wrapWithExitNavigation(BuildContext context, Widget child) {
+    final exitCallback = onExit;
+    if (exitCallback == null) {
+      return child;
+    }
+    final allowsPop = canPop ?? (Navigator.maybeOf(context)?.canPop() ?? false);
+    return PopScope<Object?>(
+      canPop: allowsPop,
+      onPopInvokedWithResult: (bool didPop, Object? _) {
+        if (!didPop) {
+          exitCallback();
+        }
+      },
+      child: child,
+    );
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final entries = ref.watch(analysisHistoryProvider);
     final controller = ref.read(analysisHistoryProvider.notifier);
 
+    final leadingButton = onExit == null ? null : BackButton(onPressed: onExit);
+
     if (entries.isEmpty) {
-      return AppScaffold(
-        title: 'Analysis History',
-        scrollable: false,
-        body: EmptyStateView(
-          title: 'No saved analyses yet',
-          description:
-              'Completed Camera Analysis and Gallery results appear here so '
-              'you can review details and replay spoken descriptions anytime.',
-          icon: Icons.history_outlined,
-          actionLabel: 'Start an Analysis',
-          actionIcon: Icons.camera_alt_outlined,
-          onAction: onStartNewAnalysis,
+      return _wrapWithExitNavigation(
+        context,
+        AppScaffold(
+          title: 'Analysis History',
+          leading: leadingButton,
+          scrollable: false,
+          body: EmptyStateView(
+            title: 'No saved analyses yet',
+            description:
+                'Completed Camera Analysis and Gallery results appear here so '
+                'you can review details and replay spoken descriptions anytime.',
+            icon: Icons.history_outlined,
+            actionLabel: 'Start an Analysis',
+            actionIcon: Icons.camera_alt_outlined,
+            onAction: onStartNewAnalysis,
+          ),
         ),
       );
     }
 
     const gap = SizedBox(height: AppSpacing.md);
 
-    return AppScaffold(
-      title: 'Analysis History',
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Semantics(
-            container: true,
-            child: Text(
-              'Showing ${entries.length} saved '
-              '${entries.length == 1 ? 'analysis' : 'analyses'}.',
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
+    return _wrapWithExitNavigation(
+      context,
+      AppScaffold(
+        title: 'Analysis History',
+        leading: leadingButton,
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Semantics(
+              container: true,
+              child: Text(
+                'Showing ${entries.length} saved '
+                '${entries.length == 1 ? 'analysis' : 'analyses'}.',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
-          ),
-          gap,
-          for (var i = 0; i < entries.length; i++) ...[
-            _HistoryEntryCard(
-              entry: entries[i],
-              onOpen: () => onOpenEntry(entries[i]),
-              onDelete: () => _deleteEntry(context, controller, entries[i]),
+            gap,
+            for (var i = 0; i < entries.length; i++) ...[
+              _HistoryEntryCard(
+                entry: entries[i],
+                onOpen: () => onOpenEntry(entries[i]),
+                onDelete: () => _deleteEntry(context, controller, entries[i]),
+              ),
+              if (i < entries.length - 1) gap,
+            ],
+            const SizedBox(height: AppSpacing.lg),
+            SecondaryActionButton(
+              label: 'Clear All History',
+              icon: Icons.delete_sweep_outlined,
+              semanticHint: 'Removes every saved analysis from this device',
+              onPressed: () => _confirmClearAll(context, controller),
             ),
-            if (i < entries.length - 1) gap,
           ],
-          const SizedBox(height: AppSpacing.lg),
-          SecondaryActionButton(
-            label: 'Clear All History',
-            icon: Icons.delete_sweep_outlined,
-            semanticHint: 'Removes every saved analysis from this device',
-            onPressed: () => _confirmClearAll(context, controller),
-          ),
-        ],
+        ),
       ),
     );
   }
