@@ -116,6 +116,7 @@ class AnalysisService:
         enriched_objects, assoc_ms = self._associate_depth(
             raw_objects=raw_objects,
             depth_result=depth_result,
+            request_id=req_id,
         )
         context_payload, fusion_status, fusion_ms = self._run_context_fusion(
             objects=enriched_objects,
@@ -360,53 +361,70 @@ class AnalysisService:
                 None,
             )
 
+
     def _associate_depth(
         self,
         *,
         raw_objects: list[dict[str, Any]],
         depth_result: DepthEstimationResult | None,
+        request_id: str,
     ) -> tuple[list[DetectedObject], float | None]:
-        """Associate normalized relative depth estimates with YOLO objects."""
+        """Associate relative depth with detections using isolated failure handling."""
         if not raw_objects:
             return [], 0.0 if depth_result is not None else None
 
-        if depth_result is None:
-            return (
-                [
-                    DetectedObject(
-                        label=item["label"],
-                        confidence=item["confidence"],
-                        bounding_box=BoundingBox(**item["bounding_box"]),
-                        relative_depth=None,
+        enriched_dicts = raw_objects
+        assoc_ms = None
+
+        if depth_result is not None:
+            start = time.perf_counter()
+            try:
+                enriched_dicts = associate_objects_with_depth(
+                    raw_objects,
+                    depth_result.normalized_depth_map,
+                    central_fraction=self._settings.depth_box_central_fraction,
+                    near_threshold=self._settings.depth_near_threshold,
+                    middle_threshold=self._settings.depth_middle_threshold,
+                )
+            except Exception:
+                logger.exception(
+                    "Unexpected error in object depth association",
+                    extra={"request_id": request_id},
+                )
+                enriched_dicts = raw_objects
+
+            assoc_ms = round((time.perf_counter() - start) * 1000.0, 2)
+
+        detected_objects = []
+
+        for item in enriched_dicts:
+            try:
+                detected = DetectedObject(
+                    label=item["label"],
+                    confidence=item["confidence"],
+                    bounding_box=BoundingBox(**item["bounding_box"]),
+                    relative_depth=None,
+                )
+            except Exception:
+                logger.exception(
+                    "Invalid object detection metadata",
+                    extra={"request_id": request_id},
+                )
+                continue
+
+            try:
+                if enriched_dicts is not raw_objects and item.get("relative_depth") is not None:
+                    detected.relative_depth = RelativeDepthEstimate(
+                        **item["relative_depth"]
                     )
-                    for item in raw_objects
-                ],
-                None,
-            )
+            except Exception:
+                logger.exception(
+                    "Invalid relative depth metadata",
+                    extra={"request_id": request_id},
+                )
 
-        start = time.perf_counter()
-        enriched_dicts = associate_objects_with_depth(
-            raw_objects,
-            depth_result.normalized_depth_map,
-            central_fraction=self._settings.depth_box_central_fraction,
-            near_threshold=self._settings.depth_near_threshold,
-            middle_threshold=self._settings.depth_middle_threshold,
-        )
-        assoc_ms = round((time.perf_counter() - start) * 1000.0, 2)
+            detected_objects.append(detected)
 
-        detected_objects = [
-            DetectedObject(
-                label=item["label"],
-                confidence=item["confidence"],
-                bounding_box=BoundingBox(**item["bounding_box"]),
-                relative_depth=(
-                    RelativeDepthEstimate(**item["relative_depth"])
-                    if item.get("relative_depth") is not None
-                    else None
-                ),
-            )
-            for item in enriched_dicts
-        ]
         return detected_objects, assoc_ms
 
     def _run_context_fusion(

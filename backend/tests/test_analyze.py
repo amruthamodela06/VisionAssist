@@ -1291,3 +1291,94 @@ def test_fastapi_lifespan_initializes_and_cleans_up_limiter_and_vlm() -> None:
     assert app.state.analysis_limiter._bound_loop is None
     assert app.state.analysis_limiter.active_count == 0
     assert vlm_provider.closed
+
+def test_analyze_depth_association_failure_preserves_outputs(
+    monkeypatch: Any, caplog: Any,
+) -> None:
+    def fail_association(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("Injected depth association failure")
+
+    monkeypatch.setattr(
+        "app.services.analysis_service.associate_objects_with_depth",
+        fail_association,
+    )
+
+    client = _build_test_client(
+        yolo_model=_StubYOLO(
+            detections=[([10, 10, 50, 50], 0.9, 0, "person")]
+        ),
+        ocr_engine=_StubPaddleOCR(
+            texts=["EXIT"],
+            scores=[0.95],
+            boxes=[[10, 10, 50, 30]],
+        ),
+    )
+
+    import logging
+
+    service_logger = logging.getLogger("visionassist.service")
+    service_logger.addHandler(caplog.handler)
+    monkeypatch.setattr(service_logger, "propagate", False)
+
+    try:
+        response = client.post(
+            "/analyze",
+            files={"file": ("test.png", _make_image_bytes("PNG", 120, 90), "image/png")},
+        )
+    finally:
+        service_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 200
+    body = response.json()
+    analysis = body["analysis"]
+
+    assert len(analysis["objects"]) == 1
+    assert analysis["objects"][0]["label"] == "person"
+    assert analysis["objects"][0]["confidence"] == 0.9
+    assert analysis["objects"][0]["relative_depth"] is None
+    assert analysis["recognized_text"][0]["text"] == "EXIT"
+    assert analysis["depth"]["status"] == "success"
+
+    for module in ("object_detection", "ocr", "depth_estimation"):
+        assert body["module_status"][module]["status"] == "success"
+
+    assert any(
+        record.getMessage() == "Unexpected error in object depth association"
+        and getattr(record, "request_id", None) == body["request_id"]
+        for record in caplog.records
+    )
+
+
+def test_analyze_malformed_detection_preserves_valid_objects(
+    monkeypatch: Any,
+) -> None:
+    def malformed_association(objects: Any, *args: Any, **kwargs: Any) -> list:
+        return [
+            *objects,
+            {
+                "label": "invalid",
+                "confidence": "invalid",
+                "bounding_box": {},
+            },
+        ]
+
+    monkeypatch.setattr(
+        "app.services.analysis_service.associate_objects_with_depth",
+        malformed_association,
+    )
+
+    client = _build_test_client(
+        yolo_model=_StubYOLO(
+            detections=[([10, 10, 50, 50], 0.9, 0, "person")]
+        ),
+    )
+
+    response = client.post(
+        "/analyze",
+        files={"file": ("test.png", _make_image_bytes("PNG", 120, 90), "image/png")},
+    )
+
+    assert response.status_code == 200
+    objects = response.json()["analysis"]["objects"]
+    assert len(objects) == 1
+    assert objects[0]["label"] == "person"
