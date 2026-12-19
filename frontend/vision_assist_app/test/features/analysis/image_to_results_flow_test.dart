@@ -11,6 +11,8 @@ import 'package:vision_assist_app/core/config/api_config.dart';
 import 'package:vision_assist_app/core/network/dio_client.dart';
 import 'package:vision_assist_app/features/analysis/providers/analysis_providers.dart';
 import 'package:vision_assist_app/features/analysis/providers/speech_controller.dart';
+import 'package:vision_assist_app/features/history/data/history_image_store.dart';
+import 'package:vision_assist_app/features/history/providers/analysis_history_providers.dart';
 import 'package:vision_assist_app/features/image_acquisition/providers/image_acquisition_providers.dart';
 import 'package:vision_assist_app/features/settings/providers/settings_providers.dart';
 
@@ -60,11 +62,15 @@ ResponseBody _json(
 /// file checks, repository, and response parsing.
 void main() {
   late Directory tempDir;
+  late Directory historyDir;
   late FakeGalleryGateway gallery;
   late FakeSpeechGateway speech;
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('visionassist_flow_test_');
+    historyDir = Directory(
+      '${tempDir.path}${Platform.pathSeparator}history_images',
+    );
     final image = File('${tempDir.path}${Platform.pathSeparator}photo.jpg')
       ..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
     gallery = FakeGalleryGateway()..path = image.path;
@@ -113,6 +119,9 @@ void main() {
           ),
           galleryGatewayProvider.overrideWithValue(gallery),
           speechGatewayProvider.overrideWithValue(speech),
+          historyImageStoreProvider.overrideWithValue(
+            LocalHistoryImageStore(directoryResolver: () async => historyDir),
+          ),
         ],
         child: const VisionAssistApp(),
       ),
