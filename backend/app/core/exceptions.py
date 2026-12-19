@@ -203,6 +203,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            headers={"X-Request-ID": request_id} if request_id else None,
             content={
                 "request_id": request_id,
                 "status": "error",

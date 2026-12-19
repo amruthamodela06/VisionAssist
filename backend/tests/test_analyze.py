@@ -195,6 +195,7 @@ def _build_test_client(
     yolo_init_error: Exception | None = None,
     ocr_init_error: Exception | None = None,
     depth_init_error: Exception | None = None,
+    raise_server_exceptions: bool = True,
 ) -> TestClient:
     """Create a TestClient with mocked CV, OCR, Depth, and VLM dependencies (offline)."""
     active_settings = settings or Settings()
@@ -234,7 +235,7 @@ def _build_test_client(
         context_fusion=context_fusion,
         vlm_service=vlm_service,
     )
-    return TestClient(app)
+    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +404,42 @@ def test_failed_request_does_not_affect_subsequent_requests() -> None:
     assert good.status_code == 200
     assert good.json()["image"] == {"format": "PNG", "width": 100, "height": 80}
 
+def test_unhandled_error_includes_request_id_header(monkeypatch: Any) -> None:
+    client = _build_test_client(
+        settings=Settings(debug=False),
+        raise_server_exceptions=False,
+    )
 
+    def fail_analysis(**kwargs: Any) -> Any:
+        raise RuntimeError("Private internal failure")
+
+    monkeypatch.setattr(
+        client.app.state.analysis_service,
+        "analyze_image",
+        fail_analysis,
+    )
+
+    with client:
+        response = client.post(
+            "/analyze",
+            files={
+                "file": (
+                    "image.png",
+                    _make_image_bytes("PNG", 64, 64),
+                    "image/png",
+                )
+            },
+        )
+
+    assert response.status_code == 500
+
+    body = response.json()
+    assert isinstance(body["request_id"], str)
+    assert body["request_id"]
+    assert response.headers["X-Request-ID"] == body["request_id"]
+    assert body["status"] == "error"
+    assert body["error_code"] == "internal_server_error"
+    assert body["message"] == "An unexpected internal error occurred."
 # ---------------------------------------------------------------------------
 # Phase 2 & Phase 3 integration tests (YOLO11n + PaddleOCR + Depth Anything V2)
 # ---------------------------------------------------------------------------
