@@ -146,6 +146,7 @@ GoRouter createAppRouter({bool Function()? isOnboardingCompleted}) {
           ),
           onStartNewAnalysis: () => context.go(AppRoutes.home),
           onExit: () => _exitToPreviousOrHome(context),
+          canPop: context.canPop(),
         ),
       ),
       GoRoute(
@@ -187,6 +188,7 @@ GoRouter createAppRouter({bool Function()? isOnboardingCompleted}) {
           onOpenOnboarding: () =>
               context.push('${AppRoutes.onboarding}?replay=true'),
           onExit: () => _exitToPreviousOrHome(context),
+          canPop: context.canPop(),
         ),
       ),
     ],

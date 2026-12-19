@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -5,6 +7,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vision_assist_app/app/app.dart';
 import 'package:vision_assist_app/app/router.dart';
+import 'package:vision_assist_app/features/analysis/analysis_results_screen.dart';
+import 'package:vision_assist_app/features/analysis/providers/speech_controller.dart';
+import 'package:vision_assist_app/features/history/data/analysis_history_repository.dart';
+import 'package:vision_assist_app/features/history/domain/analysis_history_entry.dart';
 import 'package:vision_assist_app/features/history/history_screen.dart';
 import 'package:vision_assist_app/features/home/home_screen.dart';
 import 'package:vision_assist_app/features/image_acquisition/image_acquisition_screen.dart';
@@ -14,7 +20,9 @@ import 'package:vision_assist_app/features/onboarding/onboarding_screen.dart';
 import 'package:vision_assist_app/features/settings/data/preferences_repository.dart';
 import 'package:vision_assist_app/features/settings/providers/settings_providers.dart';
 import 'package:vision_assist_app/features/settings/settings_screen.dart';
+import 'package:vision_assist_app/shared/models/image_input.dart';
 
+import '../features/analysis/analysis_fixtures.dart';
 import '../features/image_acquisition/fakes.dart';
 
 void main() {
@@ -324,6 +332,156 @@ void main() {
       expect(find.byType(SettingsScreen), findsOneWidget);
       expect(container.read(themeModeProvider), ThemeMode.dark);
       expect(container.read(hasCompletedOnboardingProvider), isTrue);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byType(HomeScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'History and Settings support pushed back, direct router.go fallback to Home, and preserved prior routes',
+    (WidgetTester tester) async {
+      final entry = AnalysisHistoryEntry(
+        id: 'entry-1',
+        createdAt: DateTime.utc(2026, 4, 1, 10, 0),
+        source: ImageSourceType.gallery,
+        response: parse(successJson()),
+      );
+      SharedPreferences.setMockInitialValues(<String, Object>{
+        SharedPreferencesAnalysisHistoryRepository.storageKey: jsonEncode([
+          entry.toJson(),
+        ]),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      final speech = FakeSpeechGateway();
+      final router = createAppRouter();
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            speechGatewayProvider.overrideWithValue(speech),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Pushed from a custom non-Home route preserves exact prior route & predictive Back.
+      const previous = '/?from=test';
+      for (final route in [AppRoutes.history, AppRoutes.settings]) {
+        router.go(previous);
+        await tester.pumpAndSettle();
+
+        router.push(route);
+        await tester.pumpAndSettle();
+        expect(router.canPop(), isTrue);
+        expect(find.byType(BackButton), findsOneWidget);
+        final popScope = tester.widget<PopScope<Object?>>(
+          find.byWidgetPredicate((w) => w is PopScope<Object?>),
+        );
+        expect(popScope.canPop, isTrue);
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(router.state.uri.toString(), previous);
+
+        router.push(route);
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(router.state.uri.toString(), previous);
+      }
+
+      // 2. Direct router.go('/history') (populated) & router.go('/settings') return Home cleanly.
+      for (final route in [AppRoutes.history, AppRoutes.settings]) {
+        router.go(route);
+        await tester.pumpAndSettle();
+        expect(router.canPop(), isFalse);
+        expect(find.byType(BackButton), findsOneWidget);
+        final popScope = tester.widget<PopScope<Object?>>(
+          find.byWidgetPredicate((w) => w is PopScope<Object?>),
+        );
+        expect(popScope.canPop, isFalse);
+
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        expect(router.state.uri.toString(), AppRoutes.home);
+        expect(router.canPop(), isFalse);
+        expect(find.byType(HomeScreen), findsOneWidget);
+
+        router.go(route);
+        await tester.pumpAndSettle();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(router.state.uri.toString(), AppRoutes.home);
+        expect(router.canPop(), isFalse);
+        expect(find.byType(HomeScreen), findsOneWidget);
+      }
+
+      // 3. Home -> History -> View Results -> Back to History -> Back to Home (no duplicate Home).
+      await tester.ensureVisible(find.text('Analysis History'));
+      await tester.tap(find.text('Analysis History'));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.history);
+
+      await tester.tap(find.text('View Results'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AnalysisResultsScreen), findsOneWidget);
+      expect(find.text('Back to History'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Back to History'));
+      await tester.tap(find.text('Back to History'));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.history);
+      expect(find.byType(HistoryScreen), findsOneWidget);
+
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.home);
+      expect(router.canPop(), isFalse);
+      expect(find.byType(HomeScreen), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'direct router.go on empty History exits cleanly to Home via BackButton and system Back',
+    (WidgetTester tester) async {
+      final router = createAppRouter();
+      addTearDown(router.dispose);
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final prefs = await SharedPreferences.getInstance();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      router.go(AppRoutes.history);
+      await tester.pumpAndSettle();
+      expect(find.text('No saved analyses yet'), findsOneWidget);
+      expect(find.byType(BackButton), findsOneWidget);
+      final popScope = tester.widget<PopScope<Object?>>(
+        find.byWidgetPredicate((w) => w is PopScope<Object?>),
+      );
+      expect(popScope.canPop, isFalse);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.home);
+      expect(router.canPop(), isFalse);
+
+      router.go(AppRoutes.history);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.home);
+      expect(router.canPop(), isFalse);
     },
   );
 

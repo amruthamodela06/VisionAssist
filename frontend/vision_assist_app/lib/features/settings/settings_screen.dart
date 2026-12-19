@@ -18,13 +18,21 @@ import 'providers/settings_providers.dart';
 
 /// Application and accessibility settings screen for VisionAssist.
 class SettingsScreen extends ConsumerStatefulWidget {
-  const SettingsScreen({super.key, this.onOpenOnboarding, this.onExit});
+  const SettingsScreen({
+    super.key,
+    this.onOpenOnboarding,
+    this.onExit,
+    this.canPop,
+  });
 
   /// Invoked when the user chooses to open or replay the onboarding guide.
   final VoidCallback? onOpenOnboarding;
 
-  /// Optional exit callback used for fallback navigation checks.
+  /// Optional exit callback used by the AppBar back button and root back navigation.
   final VoidCallback? onExit;
+
+  /// Optional route-level hint indicating whether a previous route can be popped.
+  final bool? canPop;
 
   static const String appVersionLabel = 'VisionAssist v1.0.0+1';
   static const String testSpeechSample =
@@ -47,9 +55,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final voices = voicesAsync.asData?.value ?? const <AvailableSpeechVoice>[];
 
     const gap = SizedBox(height: AppSpacing.md);
+    final exitCallback = widget.onExit;
 
-    return AppScaffold(
+    final scaffold = AppScaffold(
       title: 'Settings',
+      leading: exitCallback == null
+          ? null
+          : BackButton(onPressed: exitCallback),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -69,6 +81,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _buildAboutAndResetCard(context, settingsController),
         ],
       ),
+    );
+
+    if (exitCallback == null) {
+      return scaffold;
+    }
+
+    final allowsPop =
+        widget.canPop ?? (Navigator.maybeOf(context)?.canPop() ?? false);
+    return PopScope<Object?>(
+      canPop: allowsPop,
+      onPopInvokedWithResult: (bool didPop, Object? _) {
+        if (!didPop) {
+          exitCallback();
+        }
+      },
+      child: scaffold,
     );
   }
 

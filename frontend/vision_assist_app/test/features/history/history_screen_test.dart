@@ -715,4 +715,131 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'shows accessible BackButton wired to onExit in empty and populated states and dismisses dialog before exit',
+    (WidgetTester tester) async {
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        var exitCount = 0;
+
+        // Without onExit, standalone root screen omits BackButton.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              historyImageStoreProvider.overrideWithValue(imageStore),
+              speechGatewayProvider.overrideWithValue(speechGateway),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: HistoryScreen(
+                onOpenEntry: (_) {},
+                onStartNewAnalysis: () {},
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(BackButton), findsNothing);
+
+        // Empty state with onExit shows accessible BackButton and handles system Back.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              historyImageStoreProvider.overrideWithValue(imageStore),
+              speechGatewayProvider.overrideWithValue(speechGateway),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: HistoryScreen(
+                onOpenEntry: (_) {},
+                onStartNewAnalysis: () {},
+                onExit: () => exitCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final emptyBackButton = find.byType(BackButton);
+        expect(emptyBackButton, findsOneWidget);
+        final backSize = tester.getSize(emptyBackButton);
+        expect(
+          backSize.width,
+          greaterThanOrEqualTo(AppSpacing.minTouchTargetSize),
+        );
+        expect(
+          backSize.height,
+          greaterThanOrEqualTo(AppSpacing.minTouchTargetSize),
+        );
+        expect(tester.getSemantics(emptyBackButton).label, contains('Back'));
+
+        await tester.tap(emptyBackButton);
+        await tester.pumpAndSettle();
+        expect(exitCount, 1);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(exitCount, 2);
+
+        // Populated state wires BackButton and lets open dialog consume Back first.
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              historyImageStoreProvider.overrideWithValue(imageStore),
+              speechGatewayProvider.overrideWithValue(speechGateway),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: HistoryScreen(
+                onOpenEntry: (_) {},
+                onStartNewAnalysis: () {},
+                onExit: () => exitCount++,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(HistoryScreen)),
+        );
+        final entry = sampleEntry();
+        await tester.runAsync(
+          () => container
+              .read(analysisHistoryProvider.notifier)
+              .recordAnalysis(
+                image: ImageInput(
+                  filePath: entry.imagePath ?? '',
+                  fileName: 'sample.png',
+                  source: entry.source,
+                ),
+                response: entry.response,
+                createdAt: entry.createdAt,
+              ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(BackButton), findsOneWidget);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(exitCount, 3);
+
+        await tester.ensureVisible(find.text('Clear All History'));
+        await tester.tap(find.text('Clear All History'));
+        await tester.pumpAndSettle();
+        expect(find.text('Clear all history?'), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Clear all history?'), findsNothing);
+        expect(exitCount, 3);
+      } finally {
+        semanticsHandle.dispose();
+      }
+    },
+  );
 }

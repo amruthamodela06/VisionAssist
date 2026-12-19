@@ -346,4 +346,65 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'shows accessible BackButton wired to onExit and dismisses dialog before exit',
+    (WidgetTester tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        // Standalone screen without onExit omits BackButton.
+        await pumpSettings(tester);
+        expect(find.byType(BackButton), findsNothing);
+
+        var exitCount = 0;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sharedPreferencesProvider.overrideWithValue(prefs),
+              speechGatewayProvider.overrideWithValue(speechGateway),
+              availableSpeechVoicesProvider.overrideWith(
+                (ref) async => const <AvailableSpeechVoice>[],
+              ),
+            ],
+            child: MaterialApp(
+              theme: AppTheme.lightTheme,
+              home: SettingsScreen(onExit: () => exitCount++),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final backButton = find.byType(BackButton);
+        expect(backButton, findsOneWidget);
+        final backSize = tester.getSize(backButton);
+        expect(
+          backSize.width,
+          greaterThanOrEqualTo(AppSpacing.minTouchTargetSize),
+        );
+        expect(
+          backSize.height,
+          greaterThanOrEqualTo(AppSpacing.minTouchTargetSize),
+        );
+        expect(tester.getSemantics(backButton).label, contains('Back'));
+
+        await tester.tap(backButton);
+        await tester.pumpAndSettle();
+        expect(exitCount, 1);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(exitCount, 2);
+
+        await scrollAndTap(tester, find.text('Reset to Defaults'));
+        expect(find.text('Reset settings to defaults?'), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.text('Reset settings to defaults?'), findsNothing);
+        expect(exitCount, 2);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 }
