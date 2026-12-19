@@ -90,6 +90,46 @@ void main() {
       handle.dispose();
     }
   });
+  testWidgets(
+    'announces live assistance error notices through live region semantics',
+    (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await pumpLiveScreen(tester);
+
+        await tester.tap(find.text('Start Live Assistance'));
+        await tester.pumpAndSettle();
+
+        expect(speechGateway.fail, isNotNull);
+        speechGateway.fail!();
+        await tester.pumpAndSettle();
+
+        final notice = find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.liveRegion == true &&
+              widget.child is Text,
+        );
+
+        expect(notice, findsOneWidget);
+        expect(
+          tester.getSemantics(notice).flagsCollection.isLiveRegion,
+          isTrue,
+        );
+
+        final preview = find.bySemanticsLabel(
+          RegExp('Live camera preview active'),
+        );
+
+        expect(
+          tester.getSemantics(preview).flagsCollection.isLiveRegion,
+          isFalse,
+        );
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   testWidgets('shows recoverable error when camera permission is denied', (
     tester,

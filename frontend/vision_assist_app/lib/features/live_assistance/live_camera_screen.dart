@@ -136,10 +136,14 @@ class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen> {
                             if (sessionState.noticeMessage
                                 case final notice?) ...[
                               const SizedBox(height: AppSpacing.xs),
-                              Text(
-                                notice,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: theme.colorScheme.error,
+                              Semantics(
+                                container: true,
+                                liveRegion: true,
+                                child: Text(
+                                  notice,
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.error,
+                                  ),
                                 ),
                               ),
                             ],
