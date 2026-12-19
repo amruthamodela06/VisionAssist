@@ -29,6 +29,8 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
   int _operation = 0;
   bool _isSuspended = false;
   bool _resumeCamera = false;
+  bool _isRequestingAccess = false;
+  bool _isOpeningCamera = false;
 
   @override
   ImageAcquisitionState build() {
@@ -46,24 +48,37 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
 
   /// Requests access and opens the camera, replacing any current image.
   Future<void> startCamera() async {
+    if (_isRequestingAccess) {
+      return;
+    }
+
     final gateway = ref.read(cameraGatewayProvider);
     final operation = ++_operation;
     final replacedImage = _currentImage;
+    _resumeCamera = false;
     state = _openingCamera;
     await _releaseCamera();
     if (!_isCurrent(operation)) return;
     await _deleteCapture(replacedImage);
     if (!_isCurrent(operation)) return;
+    if (_isSuspended) {
+      _resumeCamera = true;
+      return;
+    }
 
     try {
-      final access = await gateway.requestAccess();
+      final access = await _requestAccess(gateway);
       if (!_isCurrent(operation)) return;
       if (access != CameraAccess.granted) {
         state = _accessFailure(access);
         return;
       }
+      if (_isSuspended) {
+        _resumeCamera = true;
+        return;
+      }
 
-      final session = await gateway.open();
+      final session = await _openSession(gateway);
       if (!_isCurrent(operation)) {
         await session.dispose();
         return;
@@ -116,6 +131,7 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
     final files = ref.read(imageFileServiceProvider);
     final operation = ++_operation;
     final previous = _currentImage;
+    _resumeCamera = false;
     state = const AcquisitionLoading('Opening gallery...');
     await _releaseCamera();
     if (!_isCurrent(operation)) return;
@@ -152,6 +168,7 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
   Future<void> discard() async {
     final image = _currentImage;
     _operation++;
+    _resumeCamera = false;
     state = const NoImageSelected();
     await _deleteCapture(image);
   }
@@ -200,9 +217,15 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
   Future<void> suspend() async {
     if (_isSuspended) return;
     _isSuspended = true;
-    if (state is CameraReady || identical(state, _openingCamera)) {
+
+    // Permission prompts briefly pause the Android activity; do not invalidate
+    // the pending permission result or schedule a re-prompt on resume.
+    if (_isRequestingAccess) return;
+
+    if (state is CameraReady || _isOpeningCamera) {
       _resumeCamera = true;
       _operation++;
+      _isOpeningCamera = false;
       state = _openingCamera;
       await _releaseCamera();
     }
@@ -220,12 +243,31 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
 
     final current = state;
     if (current is AcquisitionFailure &&
+        current.source == ImageSourceType.camera &&
         current.access != CameraAccess.granted) {
       final operation = _operation;
       final hasAccess = await ref.read(cameraGatewayProvider).hasAccess();
       if (hasAccess && _isCurrent(operation)) {
         await startCamera();
       }
+    }
+  }
+
+  Future<CameraAccess> _requestAccess(CameraGateway gateway) async {
+    _isRequestingAccess = true;
+    try {
+      return await gateway.requestAccess();
+    } finally {
+      _isRequestingAccess = false;
+    }
+  }
+
+  Future<CameraSession> _openSession(CameraGateway gateway) async {
+    _isOpeningCamera = true;
+    try {
+      return await gateway.open();
+    } finally {
+      _isOpeningCamera = false;
     }
   }
 

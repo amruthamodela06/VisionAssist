@@ -15,8 +15,39 @@ import 'package:vision_assist_app/shared/models/image_input.dart';
 
 import 'fakes.dart';
 
+class _DelayedPermissionCameraGateway extends FakeCameraGateway {
+  Completer<CameraAccess>? accessGate;
+  int requestAccessCalls = 0;
+  int hasAccessCalls = 0;
+  int openCalls = 0;
+
+  @override
+  Future<bool> hasAccess() async {
+    hasAccessCalls++;
+    return super.hasAccess();
+  }
+
+  @override
+  Future<CameraAccess> requestAccess() async {
+    requestAccessCalls++;
+    final gate = accessGate;
+    if (gate != null) {
+      return gate.future;
+    }
+    return super.requestAccess();
+  }
+
+  @override
+  Future<CameraSession> open({
+    CameraQuality quality = CameraQuality.high,
+  }) async {
+    openCalls++;
+    return super.open(quality: quality);
+  }
+}
+
 void main() {
-  late FakeCameraGateway camera;
+  late _DelayedPermissionCameraGateway camera;
   late FakeGalleryGateway gallery;
   late FakeImageFileService files;
   late FakeAnalysisRepository repository;
@@ -24,7 +55,7 @@ void main() {
   late ImageAcquisitionController controller;
 
   setUp(() {
-    camera = FakeCameraGateway();
+    camera = _DelayedPermissionCameraGateway();
     gallery = FakeGalleryGateway();
     files = FakeImageFileService();
     repository = FakeAnalysisRepository();
@@ -141,6 +172,181 @@ void main() {
       await opening;
 
       expect(camera.sessions.single.disposeCount, 1);
+    });
+  });
+
+  group('BUG-001 camera permission lifecycle regression', () {
+    test('Test A: permission granted initializes one camera session without overlap', () async {
+      camera.accessGate = Completer<CameraAccess>();
+
+      final firstStart = controller.startCamera();
+      await pumpEventQueue();
+      // Overlapping startCamera while permission prompt is active is ignored.
+      await controller.startCamera();
+
+      camera.accessGate!.complete(CameraAccess.granted);
+      await firstStart;
+
+      expect(state(), isA<CameraReady>());
+      expect(camera.requestAccessCalls, 1);
+      expect(camera.openCalls, 1);
+      expect(camera.sessions, hasLength(1));
+    });
+
+    test('Test B: permission denied during dialog pause does not re-prompt on resume', () async {
+      camera
+        ..access = CameraAccess.denied
+        ..accessGate = Completer<CameraAccess>();
+
+      final opening = controller.startCamera();
+      await pumpEventQueue();
+
+      // Simulate Android pausing for the system permission dialog.
+      await controller.suspend();
+      camera.accessGate!.complete(CameraAccess.denied);
+      await opening;
+      await controller.resume();
+
+      final failure = state() as AcquisitionFailure;
+      expect(failure.source, ImageSourceType.camera);
+      expect(failure.access, CameraAccess.denied);
+      expect(camera.requestAccessCalls, 1);
+      expect(camera.openCalls, 0);
+      expect(camera.sessions, isEmpty);
+    });
+
+    test(
+      'Test B2: handles onResume firing right before platform denial delivers',
+      () async {
+        camera
+          ..access = CameraAccess.denied
+          ..accessGate = Completer<CameraAccess>();
+
+        final opening = controller.startCamera();
+        await pumpEventQueue();
+
+        await controller.suspend();
+        // Activity resumes before Permission.camera.request() future resolves.
+        await controller.resume();
+        camera.accessGate!.complete(CameraAccess.denied);
+        await opening;
+
+        final failure = state() as AcquisitionFailure;
+        expect(failure.access, CameraAccess.denied);
+        expect(camera.requestAccessCalls, 1);
+        expect(camera.sessions, isEmpty);
+      },
+    );
+
+    test('Test C: permanently denied permission exposes blocked state without loop', () async {
+      camera
+        ..access = CameraAccess.blocked
+        ..accessGate = Completer<CameraAccess>();
+
+      final opening = controller.startCamera();
+      await pumpEventQueue();
+      await controller.suspend();
+      camera.accessGate!.complete(CameraAccess.blocked);
+      await opening;
+      await controller.resume();
+
+      final failure = state() as AcquisitionFailure;
+      expect(failure.access, CameraAccess.blocked);
+      expect(failure.message, contains('Open settings'));
+      expect(camera.requestAccessCalls, 1);
+      expect(camera.sessions, isEmpty);
+
+      // Additional background/foreground transitions stay in blocked state.
+      await controller.suspend();
+      await controller.resume();
+      expect(state(), isA<AcquisitionFailure>());
+      expect(camera.requestAccessCalls, 1);
+    });
+
+    test('Test D: returning after granting permission in Settings initializes camera cleanly', () async {
+      camera.access = CameraAccess.blocked;
+      await controller.startCamera();
+      expect((state() as AcquisitionFailure).access, CameraAccess.blocked);
+      expect(camera.requestAccessCalls, 1);
+      expect(camera.sessions, isEmpty);
+
+      await controller.openSettings();
+      expect(camera.settingsOpened, 1);
+
+      await controller.suspend();
+      camera.access = CameraAccess.granted;
+      await controller.resume();
+
+      expect(camera.hasAccessCalls, 1);
+      expect(state(), isA<CameraReady>());
+      expect(camera.sessions, hasLength(1));
+      expect(camera.openCalls, 1);
+    });
+
+    test('Test E: repeated suspend/resume cycles keep sessions consistent without loops', () async {
+      await controller.startCamera();
+      expect(state(), isA<CameraReady>());
+      expect(camera.sessions, hasLength(1));
+
+      for (var cycle = 0; cycle < 3; cycle++) {
+        await controller.suspend();
+        expect(camera.sessions[cycle].disposeCount, 1);
+        expect(state(), isA<AcquisitionLoading>());
+
+        await controller.resume();
+        expect(state(), isA<CameraReady>());
+        expect(camera.sessions, hasLength(cycle + 2));
+      }
+      expect(camera.sessions.last.disposeCount, 0);
+    });
+
+    test('Test F: stale permission or open results after dispose/invalidation are discarded', () async {
+      // 1. Permission resolves after switching to gallery (invalidated).
+      camera.accessGate = Completer<CameraAccess>();
+      final opening = controller.startCamera();
+      await pumpEventQueue();
+      await controller.pickFromGallery();
+      expect(state(), isA<ImageReady>());
+
+      camera.accessGate!.complete(CameraAccess.granted);
+      await opening;
+      expect(state(), isA<ImageReady>());
+      expect(camera.openCalls, 0);
+      expect(camera.sessions, isEmpty);
+
+      // 2. Permission resolves after controller disposal.
+      final secondContainer = ProviderContainer(
+        overrides: [
+          cameraGatewayProvider.overrideWithValue(camera),
+          galleryGatewayProvider.overrideWithValue(gallery),
+          imageFileServiceProvider.overrideWithValue(files),
+          analysisRepositoryProvider.overrideWithValue(repository),
+        ],
+      );
+      secondContainer.listen(imageAcquisitionProvider, (_, _) {});
+      final secondGate = Completer<CameraAccess>();
+      camera
+        ..accessGate = secondGate
+        ..openCalls = 0;
+      final secondOpening = secondContainer
+          .read(imageAcquisitionProvider.notifier)
+          .startCamera();
+      await pumpEventQueue();
+      secondContainer.dispose();
+      secondGate.complete(CameraAccess.granted);
+      await secondOpening;
+      expect(camera.openCalls, 0);
+
+      // 3. Camera open resolves after suspend.
+      camera.accessGate = null;
+      await controller.startCamera();
+      camera.openGate = Completer<void>();
+      final reopening = controller.startCamera();
+      await pumpEventQueue();
+      await controller.suspend();
+      camera.openGate!.complete();
+      await reopening;
+      expect(camera.sessions.last.disposeCount, 1);
     });
   });
 
