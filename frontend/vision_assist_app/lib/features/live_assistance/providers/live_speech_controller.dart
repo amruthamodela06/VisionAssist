@@ -226,7 +226,16 @@ class LiveSpeechController extends Notifier<LiveSpeechState> {
 
     final normalized = LiveSceneFormatter.normalizeForComparison(text);
     if (normalized.isEmpty || normalized == _lastSpokenNormalized) {
-      state = state.copyWith(suppressedCount: state.suppressedCount + 1);
+      final isDuplicate = normalized == _lastSpokenNormalized;
+
+      if (isDuplicate) {
+        _pendingUpdate = null;
+      }
+
+      state = state.copyWith(
+        suppressedCount: state.suppressedCount + 1,
+        clearPending: isDuplicate,
+      );
       return;
     }
 

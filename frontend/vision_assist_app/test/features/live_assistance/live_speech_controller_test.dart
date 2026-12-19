@@ -283,6 +283,47 @@ void main() {
 
   group('LiveSpeechController', () {
     test(
+      'discards pending update when scene reverts to last spoken description',
+      () async {
+        await cameraController.start();
+
+        repository.queuedResponses.addAll([
+          _buildResponse(sceneDescription: 'A chair is visible.'),
+          _buildResponse(sceneDescription: 'A wooden chair sits quietly.'),
+          _buildResponse(sceneDescription: 'A chair is visible.'),
+        ]);
+
+        await analysisController.start();
+        await flush();
+
+        expect(liveSpeechState().status, LiveSpeechStatus.speaking);
+        expect(speechGateway.calls, ['stop', 'speak: A chair is visible.']);
+
+        // Queue a normal update while the first utterance is speaking.
+        timers.single.fire();
+        await flush();
+
+        expect(liveSpeechState().pendingText, 'A wooden chair sits quietly.');
+
+        // Reverting to the original scene must discard the queued update.
+        timers.single.fire();
+        await flush();
+
+        expect(liveSpeechState().pendingText, isNull);
+        expect(liveSpeechState().suppressedCount, 1);
+        expect(liveSpeechState().status, LiveSpeechStatus.speaking);
+
+        // Completing the original utterance must not play the stale update.
+        speechGateway.complete!();
+        await flush();
+
+        expect(speechGateway.calls, ['stop', 'speak: A chair is visible.']);
+        expect(liveSpeechState().spokenCount, 1);
+        expect(liveSpeechState().status, LiveSpeechStatus.idle);
+        expect(liveSpeechState().pendingText, isNull);
+      },
+    );
+    test(
       'speaks scene updates and suppresses repeated identical descriptions',
       () async {
         await cameraController.start();
