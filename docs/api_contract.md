@@ -8,7 +8,7 @@ Every response includes an `X-Request-ID` HTTP header for request tracing.
 
 ## 1. `GET /health`
 
-Verify that the backend service is running.
+Unauthenticated readiness/liveness endpoint to verify that the backend service is running. Returns only non-sensitive service metadata.
 
 ### Response (`200 OK`)
 
@@ -22,7 +22,34 @@ Verify that the backend service is running.
 
 ---
 
-## 2. `POST /analyze`
+## 2. `POST /auth/session`
+
+Exchanges a backend pairing credential (`API_PAIRING_SECRET`) for a short-lived HMAC-SHA256 Bearer session token (`15 minutes` default). Rate-limited per client IP; responses include `Cache-Control: no-store`.
+
+### Request (`application/json`)
+
+```json
+{
+  "pairing_credential": "<runtime-pairing-credential>",
+  "device_id": "optional-device-label"
+}
+```
+
+### Response (`200 OK`)
+
+```json
+{
+  "access_token": "<base64url-payload>.<base64url-signature>",
+  "token_type": "bearer",
+  "expires_in": 900
+}
+```
+
+---
+
+## 3. `POST /analyze`
+
+Requires `Authorization: Bearer <access_token>` (checked before upload buffering or AI inference) unless explicit local `API_DEV_BYPASS_AUTH=true` is configured in `development`.
 
 Upload an image for validation, YOLO11n object detection, PaddleOCR text recognition, Depth Anything V2 Small relative depth estimation, Phase 4 deterministic context fusion (`analysis.context`), and Phase 5 VLM scene description (`analysis.scene_description`).
 
@@ -210,7 +237,9 @@ All handled input-validation and capacity errors return a standardized `ErrorRes
 | `400 Bad Request` | `empty_file` | Uploaded file is 0 bytes. |
 | `400 Bad Request` | `invalid_image` | Uploaded bytes cannot be decoded as a valid image. |
 | `400 Bad Request` | `image_dimensions_exceeded` | Image width, height, or pixel count exceeds `MAX_IMAGE_WIDTH`, `MAX_IMAGE_HEIGHT`, or `MAX_IMAGE_PIXELS`. |
+| `401 Unauthorized` | `unauthorized` | Missing, malformed, invalid, or expired Bearer token (`POST /analyze`) or invalid pairing credential (`POST /auth/session`). Includes `WWW-Authenticate: Bearer`. |
 | `413 Content Too Large` | `payload_too_large` | Upload exceeds `MAX_UPLOAD_SIZE_MB`. |
 | `415 Unsupported Media Type` | `unsupported_media_type` | Declared content type or decoded image format is not JPEG/PNG/WebP. |
+| `429 Too Many Requests` | `rate_limit_exceeded` | Rate limit exceeded on `POST /auth/session`. Includes `Retry-After` header. |
 | `500 Internal Server Error` | `internal_server_error` | Unhandled server error. |
 | `503 Service Unavailable` | `service_busy` | Process-local concurrent analysis capacity (`MAX_CONCURRENT_ANALYSES`) is busy beyond `ANALYSIS_QUEUE_TIMEOUT_SECONDS`. |

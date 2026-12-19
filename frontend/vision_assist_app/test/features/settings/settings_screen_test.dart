@@ -5,9 +5,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:vision_assist_app/core/constants/app_spacing.dart';
+import 'package:vision_assist_app/core/errors/api_exceptions.dart';
 import 'package:vision_assist_app/core/theme/app_theme.dart';
 import 'package:vision_assist_app/features/analysis/data/speech_gateway.dart';
 import 'package:vision_assist_app/features/analysis/providers/speech_controller.dart';
+import 'package:vision_assist_app/features/auth/data/auth_repository.dart';
+import 'package:vision_assist_app/features/auth/data/secure_credential_store.dart';
+import 'package:vision_assist_app/features/auth/providers/backend_auth_provider.dart';
 import 'package:vision_assist_app/features/image_acquisition/data/camera_gateway.dart';
 import 'package:vision_assist_app/features/live_assistance/providers/live_capture_config.dart';
 import 'package:vision_assist_app/features/settings/providers/settings_providers.dart';
@@ -407,4 +411,91 @@ void main() {
       }
     },
   );
+
+  testWidgets(
+    'configures and clears backend pairing credential securely in Settings',
+    (WidgetTester tester) async {
+      final credentialStore = MemorySecureCredentialStore();
+      final fakeAuthRepo = _FakeSettingsAuthRepository();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sharedPreferencesProvider.overrideWithValue(prefs),
+            speechGatewayProvider.overrideWithValue(speechGateway),
+            availableSpeechVoicesProvider.overrideWith(
+              (ref) async => const <AvailableSpeechVoice>[],
+            ),
+            secureCredentialStoreProvider.overrideWithValue(credentialStore),
+            authRepositoryProvider.overrideWithValue(fakeAuthRepo),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.lightTheme,
+            home: const SettingsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Backend Authentication'), findsOneWidget);
+      expect(find.text('Status: Not paired'), findsOneWidget);
+
+      await scrollAndTap(tester, find.text('Set Pairing Credential'));
+      expect(find.text('Backend Pairing Credential'), findsOneWidget);
+
+      // Invalid credential shows inline error and does not persist.
+      await tester.enterText(find.byType(TextField), 'wrong-credential');
+      await tester.tap(find.text('Verify & Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('Invalid pairing credential.'), findsOneWidget);
+      expect(await credentialStore.readPairingCredential(), isNull);
+
+      // Valid credential persists in secure store and transitions UI status.
+      await tester.enterText(
+        find.byType(TextField),
+        'super-secret-pairing-key',
+      );
+      await tester.tap(find.text('Verify & Save'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Backend Pairing Credential'), findsNothing);
+      expect(
+        await credentialStore.readPairingCredential(),
+        'super-secret-pairing-key',
+      );
+      expect(find.text('super-secret-pairing-key'), findsNothing);
+      expect(find.text('Status: Paired (active session)'), findsOneWidget);
+      expect(find.text('Update Pairing Credential'), findsOneWidget);
+      expect(find.text('Clear Pairing Credential'), findsOneWidget);
+
+      // Clear pairing credential removes it from secure storage.
+      await scrollAndTap(tester, find.text('Clear Pairing Credential'));
+      expect(find.text('Clear pairing credential?'), findsOneWidget);
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+
+      expect(await credentialStore.readPairingCredential(), isNull);
+      expect(find.text('Status: Not paired'), findsOneWidget);
+    },
+  );
+}
+
+class _FakeSettingsAuthRepository implements AuthRepository {
+  @override
+  Future<AuthSessionToken> createSession({
+    required String pairingCredential,
+    String? deviceId,
+  }) async {
+    if (pairingCredential != 'super-secret-pairing-key') {
+      throw const HttpApiException(
+        statusCode: 401,
+        errorCode: 'unauthorized',
+        message: 'Invalid pairing credential.',
+      );
+    }
+    return AuthSessionToken(
+      token: 'jwt-session-token',
+      expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 15)),
+    );
+  }
 }

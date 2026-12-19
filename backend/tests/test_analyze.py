@@ -198,7 +198,7 @@ def _build_test_client(
     raise_server_exceptions: bool = True,
 ) -> TestClient:
     """Create a TestClient with mocked CV, OCR, Depth, and VLM dependencies (offline)."""
-    active_settings = settings or Settings()
+    active_settings = settings or Settings(api_dev_bypass_auth=True)
 
     def _yolo_factory(_: str) -> Any:
         if yolo_init_error is not None:
@@ -415,7 +415,7 @@ def test_analyze_oversized_file_rejected(monkeypatch: Any) -> None:
     from app.api import routes
 
     client = _build_test_client(
-        settings=Settings(max_upload_size_mb=1)
+        settings=Settings(max_upload_size_mb=1, api_dev_bypass_auth=True)
     )
     original_read = routes._read_upload_bounded
 
@@ -458,7 +458,7 @@ def test_failed_request_does_not_affect_subsequent_requests() -> None:
 
 def test_unhandled_error_includes_request_id_header(monkeypatch: Any) -> None:
     client = _build_test_client(
-        settings=Settings(debug=False),
+        settings=Settings(debug=False, api_dev_bypass_auth=True),
         raise_server_exceptions=False,
     )
 
@@ -764,6 +764,7 @@ def test_models_are_initialized_once_and_reused_across_requests() -> None:
         return _StubDepthProcessor(), depth_stub
 
     app = create_app(
+        settings=Settings(api_dev_bypass_auth=True),
         object_detector=ObjectDetector(model_factory=_yolo_factory),
         text_recognizer=TextRecognizer(engine_factory=_ocr_factory),
         depth_estimator=DepthEstimator(pipeline_factory=_depth_factory),
@@ -786,7 +787,9 @@ def test_models_are_initialized_once_and_reused_across_requests() -> None:
 
 def test_analyze_vlm_disabled_returns_success_with_null_description() -> None:
     """Verify VLM_ENABLED=false keeps pipeline working and sets vlm status='disabled'."""
-    client = _build_test_client(settings=Settings(vlm_enabled=False))
+    client = _build_test_client(
+        settings=Settings(vlm_enabled=False, api_dev_bypass_auth=True)
+    )
     payload = _make_image_bytes("PNG", 320, 240)
 
     response = client.post(
@@ -1004,6 +1007,7 @@ def test_analyze_image_dimension_and_pixel_limits_enforced() -> None:
         max_image_width=200,
         max_image_height=150,
         max_image_pixels=20_000,
+        api_dev_bypass_auth=True,
     )
     client = _build_test_client(settings=custom_settings)
 
@@ -1065,7 +1069,11 @@ def test_health_remains_responsive_while_analyze_executes_in_threadpool() -> Non
             return super().predict(**kwargs)
 
     app = create_app(
-        settings=Settings(max_concurrent_analyses=1, analysis_queue_timeout_seconds=0.0),
+        settings=Settings(
+            max_concurrent_analyses=1,
+            analysis_queue_timeout_seconds=0.0,
+            api_dev_bypass_auth=True,
+        ),
         object_detector=ObjectDetector(model_factory=lambda _: _BlockingYOLO()),
         text_recognizer=TextRecognizer(engine_factory=lambda **_: _StubPaddleOCR()),
         depth_estimator=DepthEstimator(
@@ -1113,7 +1121,11 @@ def test_bounded_concurrency_rejects_excess_and_releases_on_success_and_failure(
             return super().predict(**kwargs)
 
     app = create_app(
-        settings=Settings(max_concurrent_analyses=1, analysis_queue_timeout_seconds=0.0),
+        settings=Settings(
+            max_concurrent_analyses=1,
+            analysis_queue_timeout_seconds=0.0,
+            api_dev_bypass_auth=True,
+        ),
         object_detector=ObjectDetector(model_factory=lambda _: _ControlledYOLO()),
         text_recognizer=TextRecognizer(engine_factory=lambda **_: _StubPaddleOCR()),
         depth_estimator=DepthEstimator(
@@ -1190,7 +1202,11 @@ def test_bounded_concurrency_allows_configured_parallel_slots() -> None:
             return super().predict(**kwargs)
 
     app = create_app(
-        settings=Settings(max_concurrent_analyses=2, analysis_queue_timeout_seconds=0.05),
+        settings=Settings(
+            max_concurrent_analyses=2,
+            analysis_queue_timeout_seconds=0.05,
+            api_dev_bypass_auth=True,
+        ),
         object_detector=ObjectDetector(model_factory=lambda _: _ParallelProbeYOLO()),
         text_recognizer=TextRecognizer(engine_factory=lambda **_: _StubPaddleOCR()),
         depth_estimator=DepthEstimator(
@@ -1235,7 +1251,7 @@ def test_service_busy_retry_after_header_for_default_timeout_and_absent_on_400(
     """Default 5s queue timeout emits Retry-After: 5 on 503 while 400 omits Retry-After."""
     import app.core.concurrency as concurrency_mod
 
-    settings = Settings()
+    settings = Settings(api_dev_bypass_auth=True)
     assert settings.analysis_queue_timeout_seconds == 5.0
 
     async def _immediate_timeout(coro: Any, timeout: float | None = None) -> Any:
@@ -1298,7 +1314,11 @@ def test_queued_request_waits_while_health_responds_and_succeeds_after_release()
             return super().predict(**kwargs)
 
     app = create_app(
-        settings=Settings(max_concurrent_analyses=1, analysis_queue_timeout_seconds=5.0),
+        settings=Settings(
+            max_concurrent_analyses=1,
+            analysis_queue_timeout_seconds=5.0,
+            api_dev_bypass_auth=True,
+        ),
         object_detector=ObjectDetector(model_factory=lambda _: _SequentialQueueYOLO()),
         text_recognizer=TextRecognizer(engine_factory=lambda **_: _StubPaddleOCR()),
         depth_estimator=DepthEstimator(
@@ -1355,7 +1375,11 @@ def test_fastapi_lifespan_initializes_and_cleans_up_limiter_and_vlm() -> None:
 
     vlm_provider = _ClosableVLMProvider()
     app = create_app(
-        settings=Settings(max_concurrent_analyses=1, analysis_queue_timeout_seconds=5.0),
+        settings=Settings(
+            max_concurrent_analyses=1,
+            analysis_queue_timeout_seconds=5.0,
+            api_dev_bypass_auth=True,
+        ),
         object_detector=ObjectDetector(model_factory=lambda _: _StubYOLO()),
         text_recognizer=TextRecognizer(engine_factory=lambda **_: _StubPaddleOCR()),
         depth_estimator=DepthEstimator(
@@ -1477,6 +1501,7 @@ def test_invalid_uploads_rejected_while_limiter_occupied() -> None:
         max_upload_size_mb=1,
         max_concurrent_analyses=1,
         analysis_queue_timeout_seconds=0.0,
+        api_dev_bypass_auth=True,
     )
     app = _build_test_client(settings=settings).app
 

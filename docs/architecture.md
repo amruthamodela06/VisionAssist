@@ -16,15 +16,16 @@ This document describes the modular backend architecture across **Phase 1** (fou
 HTTP Request
    │
    ▼
-app/main.py            (App factory, lifespan preload, CORS, X-Request-ID, JSON logging, exception handlers)
+app/main.py            (App factory, lifespan security/preload, CORS, X-Request-ID, Bearer auth gate, JSON logging, exception handlers)
    │
    ▼
-app/api/routes.py      (FastAPI endpoints: GET /health, POST /analyze; bounded chunked upload reading)
+app/api/routes.py      (FastAPI endpoints: GET /health, POST /auth/session, POST /analyze; bounded chunked upload reading)
    │
    ▼
 app/services/analysis_service.py  (Validation + sequential CPU pipeline + object-depth association + timings)
    │
-   ├──► app/core/config.py        (Environment-backed Settings; CPU-only device enforcement)
+   ├──► app/core/config.py        (Environment-backed Settings; CPU-only & fail-closed security validation)
+   ├──► app/core/auth.py          (HMAC-SHA256 session tokens, constant-time pairing verification, rate limiter)
    ├──► app/core/exceptions.py    (Domain exceptions & standardized JSON error responses)
    ├──► app/schemas/response.py   (Pydantic response contracts, module_status, timings_ms)
    └──► app/modules/              (AI pipeline components)
@@ -40,8 +41,9 @@ app/services/vlm_service.py     (Phase 5: Context serialization, accessibility p
 
 | Path | Responsibility |
 | :--- | :--- |
-| `app/main.py` | Creates the FastAPI app (`create_app`), manages reusable `ObjectDetector` / `TextRecognizer` / `DepthEstimator` / `AnalysisService` and process-local `AnalysisConcurrencyLimiter` on `app.state`, configures structured JSON logging, `X-Request-ID`, CORS, and exception handlers. |
-| `app/api/routes.py` | Defines `GET /health` and `POST /analyze`, performs bounded 1 MiB chunked reading of multipart uploads, acquires a process-local slot from `AnalysisConcurrencyLimiter`, and offloads synchronous analysis via `run_in_threadpool` so `/health` stays non-blocking. |
+| `app/main.py` | Creates the FastAPI app (`create_app`), enforces fail-closed startup security checks and preloads when configured, gates `POST /analyze` via HTTP Bearer middleware before multipart buffering, configures structured JSON logging (never logging tokens/secrets), `X-Request-ID`, CORS, and exception handlers. |
+| `app/api/routes.py` | Defines `GET /health`, `POST /auth/session` (rate-limited credential exchange), and `POST /analyze` (bounded 1 MiB chunked reading + `AnalysisConcurrencyLimiter` + `run_in_threadpool`). |
+| `app/core/auth.py` | Issues and verifies short-lived HMAC-SHA256 Bearer session tokens (`exp`, `iss`, `aud`, `jti`, constant-time signature checks) and enforces per-IP sliding-window rate limiting on `/auth/session`. |
 | `app/core/concurrency.py` | Implements `AnalysisConcurrencyLimiter` (`asyncio.Semaphore` + configurable wait timeout) to bound per-worker CPU/RAM usage. |
 | `app/services/analysis_service.py` | Validates MIME type, payload size, image dimensions/pixel limits (pre-decode), and decoded integrity (Pillow + OpenCV), runs `ObjectDetector`, `TextRecognizer`, `DepthEstimator`, `ContextFusion`, and `VLMService` sequentially, handles per-module failures gracefully with sanitized messages, and measures `timings_ms` via `time.perf_counter()`. |
 | `app/modules/object_detection.py` | Implements `ObjectDetector` using Ultralytics YOLO11n (`yolo11n.pt`) on CPU (`device="cpu"`), with thread-safe one-time loading, configurable confidence threshold, and pixel-clamped bounding boxes. |
