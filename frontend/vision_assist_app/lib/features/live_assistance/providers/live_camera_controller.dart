@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../image_acquisition/data/camera_access_coordinator.dart';
 import '../../image_acquisition/data/camera_gateway.dart';
 import '../../image_acquisition/providers/image_acquisition_providers.dart';
 import 'live_camera_state.dart';
@@ -24,8 +25,14 @@ class LiveCameraController extends Notifier<LiveCameraState> {
 
   /// Tracks the latest start/suspend operation to discard stale async results.
   int _operation = 0;
-  bool _isSuspended = false;
+
+  /// Active reasons for keeping the camera released; see [suspend].
+  final Set<CameraSuspendReason> _suspendReasons = <CameraSuspendReason>{};
+  bool get _isSuspended => _suspendReasons.isNotEmpty;
   bool _resumeOnForeground = false;
+
+  /// Another screen took the camera; restart it once this screen resumes.
+  bool _wasPreempted = false;
   bool _isRequestingAccess = false;
   bool _isOpening = false;
 
@@ -47,6 +54,7 @@ class LiveCameraController extends Notifier<LiveCameraState> {
     final gateway = ref.read(cameraGatewayProvider);
     final operation = ++_operation;
     _resumeOnForeground = false;
+    _wasPreempted = false;
     state = _initializingState;
 
     await _releaseCamera();
@@ -69,7 +77,7 @@ class LiveCameraController extends Notifier<LiveCameraState> {
         return;
       }
 
-      final session = await _openSession(gateway);
+      final session = await _openSession();
       if (!_isCurrent(operation)) {
         await _disposeSafely(session);
         return;
@@ -97,6 +105,7 @@ class LiveCameraController extends Notifier<LiveCameraState> {
   Future<void> stop() async {
     _operation++;
     _resumeOnForeground = false;
+    _wasPreempted = false;
     _isOpening = false;
     await _releaseCamera();
     if (ref.mounted) {
@@ -104,10 +113,17 @@ class LiveCameraController extends Notifier<LiveCameraState> {
     }
   }
 
-  /// Releases camera resources when the application moves to the background.
-  Future<void> suspend() async {
-    if (_isSuspended) return;
-    _isSuspended = true;
+  /// Releases camera resources when the application moves to the background
+  /// or another page covers the live camera screen.
+  ///
+  /// Each [reason] is tracked separately: the camera restarts only after
+  /// [resume] has been called for every active reason.
+  Future<void> suspend({
+    CameraSuspendReason reason = CameraSuspendReason.background,
+  }) async {
+    final wasSuspended = _isSuspended;
+    _suspendReasons.add(reason);
+    if (wasSuspended) return;
 
     // Permission prompts can briefly pause the activity; do not tear down or
     // re-trigger permission prompts while awaiting the user's permission answer.
@@ -122,12 +138,15 @@ class LiveCameraController extends Notifier<LiveCameraState> {
     }
   }
 
-  /// Reinitializes the camera when returning to foreground or after settings.
-  Future<void> resume() async {
-    if (!_isSuspended) return;
-    _isSuspended = false;
+  /// Ends the [suspend] for [reason]. Once no reason remains, reinitializes
+  /// the camera, or starts it after access was allowed in settings.
+  Future<void> resume({
+    CameraSuspendReason reason = CameraSuspendReason.background,
+  }) async {
+    if (!_suspendReasons.remove(reason)) return;
+    if (_isSuspended) return;
 
-    if (_resumeOnForeground) {
+    if (_resumeOnForeground || _wasPreempted) {
       _resumeOnForeground = false;
       await start();
       return;
@@ -152,14 +171,36 @@ class LiveCameraController extends Notifier<LiveCameraState> {
     }
   }
 
-  Future<CameraSession> _openSession(CameraGateway gateway) async {
+  Future<CameraSession> _openSession() async {
     _isOpening = true;
     final quality = ref.read(liveCaptureConfigProvider).cameraQuality;
     try {
-      return await gateway.open(quality: quality);
+      return await ref
+          .read(cameraAccessCoordinatorProvider)
+          .open(owner: this, quality: quality, onPreempted: _handlePreempted);
     } finally {
       _isOpening = false;
     }
+  }
+
+  /// Another camera screen took the camera; the coordinator already released
+  /// this controller's session.
+  void _handlePreempted() {
+    if (!ref.mounted) return;
+    _session = null;
+    if (state is! LiveCameraReady) return;
+    _operation++;
+    if (_isSuspended) {
+      // Restart when the screen is visible again.
+      _resumeOnForeground = true;
+      state = _initializingState;
+      return;
+    }
+    _wasPreempted = true;
+    state = const LiveCameraError(
+      title: 'Camera in use',
+      message: 'Another screen is using the camera. Try again to use it here.',
+    );
   }
 
   bool _isCurrent(int operation) => ref.mounted && operation == _operation;

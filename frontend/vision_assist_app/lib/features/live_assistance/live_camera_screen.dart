@@ -4,12 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/constants/app_spacing.dart';
+import '../../core/navigation/app_route_observer.dart';
 import '../../shared/widgets/app_scaffold.dart';
 import '../../shared/widgets/app_section_card.dart';
 import '../../shared/widgets/error_state_view.dart';
 import '../../shared/widgets/loading_state_view.dart';
 import '../../shared/widgets/primary_action_button.dart';
 import '../../shared/widgets/secondary_action_button.dart';
+import '../image_acquisition/data/camera_access_coordinator.dart';
 import '../image_acquisition/data/camera_gateway.dart';
 import 'providers/live_assistance_session_controller.dart';
 import 'providers/live_assistance_session_state.dart';
@@ -31,8 +33,10 @@ class LiveCameraScreen extends ConsumerStatefulWidget {
   ConsumerState<LiveCameraScreen> createState() => _LiveCameraScreenState();
 }
 
-class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen> {
+class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen>
+    with RouteAware {
   late final AppLifecycleListener _lifecycleListener;
+  PageRoute<dynamic>? _observedRoute;
 
   LiveCameraController get _cameraController =>
       ref.read(liveCameraProvider.notifier);
@@ -52,9 +56,48 @@ class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic> && !identical(route, _observedRoute)) {
+      appRouteObserver.unsubscribe(this);
+      _observedRoute = route;
+      appRouteObserver.subscribe(this, route);
+    }
+  }
+
+  @override
   void dispose() {
+    appRouteObserver.unsubscribe(this);
     _lifecycleListener.dispose();
     super.dispose();
+  }
+
+  /// Another page now covers this screen: release the camera.
+  ///
+  /// Route notifications can arrive while the navigator rebuilds, when
+  /// providers must not change, so the call is deferred to a microtask.
+  @override
+  void didPushNext() {
+    Future.microtask(() {
+      if (mounted) {
+        unawaited(
+          _cameraController.suspend(reason: CameraSuspendReason.covered),
+        );
+      }
+    });
+  }
+
+  /// This screen is visible again: restart the camera if it was in use.
+  @override
+  void didPopNext() {
+    Future.microtask(() {
+      if (mounted) {
+        unawaited(
+          _cameraController.resume(reason: CameraSuspendReason.covered),
+        );
+      }
+    });
   }
 
   @override
