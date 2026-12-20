@@ -121,8 +121,10 @@ GoRouter createAppRouter({bool Function()? isOnboardingCompleted}) {
       GoRoute(
         path: AppRoutes.liveAssistance,
         name: 'liveAssistance',
-        builder: (context, state) =>
-            LiveCameraScreen(onExit: () => _exitToPreviousOrHome(context)),
+        builder: (context, state) => LiveCameraScreen(
+          onExit: () => _exitToPreviousOrHome(context),
+          canPop: context.canPop(),
+        ),
       ),
       GoRoute(
         path: AppRoutes.gallery,

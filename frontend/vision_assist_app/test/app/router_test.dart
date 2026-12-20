@@ -505,4 +505,79 @@ void main() {
       expect(find.byType(OnboardingScreen), findsNothing);
     },
   );
+
+  testWidgets(
+    'live assistance exits cleanly via BackButton and system Back across pushed and direct routes',
+    (WidgetTester tester) async {
+      final camera = FakeCameraGateway();
+      final files = FakeImageFileService();
+      final router = createAppRouter();
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            cameraGatewayProvider.overrideWithValue(camera),
+            imageFileServiceProvider.overrideWithValue(files),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Pushed from custom previous route preserves exact prior route & predictive Back.
+      const previous = '/?from=test';
+      router.go(previous);
+      await tester.pumpAndSettle();
+
+      router.push(AppRoutes.liveAssistance);
+      await tester.pumpAndSettle();
+      expect(find.byType(LiveCameraScreen), findsOneWidget);
+      expect(router.canPop(), isTrue);
+      expect(find.byType(BackButton), findsOneWidget);
+      final pushedPopScope = tester.widget<PopScope<Object?>>(
+        find.byWidgetPredicate((w) => w is PopScope<Object?>),
+      );
+      expect(pushedPopScope.canPop, isTrue);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), previous);
+
+      router.push(AppRoutes.liveAssistance);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), previous);
+
+      // 2. Direct router.go('/live-assistance') exits cleanly to Home without duplicates.
+      router.go(AppRoutes.liveAssistance);
+      await tester.pumpAndSettle();
+      expect(find.byType(LiveCameraScreen), findsOneWidget);
+      expect(router.canPop(), isFalse);
+      expect(find.byType(BackButton), findsOneWidget);
+      final rootPopScope = tester.widget<PopScope<Object?>>(
+        find.byWidgetPredicate((w) => w is PopScope<Object?>),
+      );
+      expect(rootPopScope.canPop, isFalse);
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.home);
+      expect(router.canPop(), isFalse);
+      expect(find.byType(HomeScreen), findsOneWidget);
+
+      router.go(AppRoutes.liveAssistance);
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(router.state.uri.toString(), AppRoutes.home);
+      expect(router.canPop(), isFalse);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      expect(
+        camera.sessions.every((session) => session.disposeCount == 1),
+        isTrue,
+      );
+    },
+  );
 }

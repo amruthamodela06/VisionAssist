@@ -551,6 +551,33 @@ void main() {
   });
 
   group('LiveAssistance auth continuity & failure handling', () {
+    Future<LiveAnalysisState> waitForLiveAnalysisAfter(
+      ProviderContainer container,
+      FutureOr<void> Function() action,
+      bool Function(LiveAnalysisState state) predicate, {
+      Duration timeout = const Duration(seconds: 5),
+    }) async {
+      final completer = Completer<LiveAnalysisState>();
+      final subscription = container.listen<LiveAnalysisState>(
+        liveAnalysisProvider,
+        (_, next) {
+          if (!completer.isCompleted && predicate(next)) {
+            completer.complete(next);
+          }
+        },
+      );
+      try {
+        await action();
+        final current = container.read(liveAnalysisProvider);
+        if (!completer.isCompleted && predicate(current)) {
+          return current;
+        }
+        return await completer.future.timeout(timeout);
+      } finally {
+        subscription.close();
+      }
+    }
+
     test('survives token expiry across a 5-minute session and pauses cleanly on 401 revocation', () async {
       final f1 = await writeSampleJpeg('live1.jpg');
       final f2 = await writeSampleJpeg('live2.jpg');
@@ -631,8 +658,11 @@ void main() {
       container.listen(liveAnalysisProvider, (_, _) {});
 
       await container.read(liveCameraProvider.notifier).start();
-      await container.read(liveAnalysisProvider.notifier).start();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitForLiveAnalysisAfter(
+        container,
+        () => container.read(liveAnalysisProvider.notifier).start(),
+        (state) => state.completedCount >= 1,
+      );
 
       expect(container.read(liveAnalysisProvider).completedCount, 1);
       expect(container.read(liveAnalysisProvider).failureCount, 0);
@@ -640,8 +670,11 @@ void main() {
 
       // Advance past the 4-minute token expiry (simulating a 5-minute session).
       elapsedMinutes = 5;
-      periodicTimer.fire();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitForLiveAnalysisAfter(
+        container,
+        () => periodicTimer.fire(),
+        (state) => state.completedCount >= 2,
+      );
 
       expect(container.read(liveAnalysisProvider).completedCount, 2);
       expect(container.read(liveAnalysisProvider).failureCount, 0);
@@ -649,8 +682,11 @@ void main() {
 
       // Revoke credential on backend -> live analysis pauses without looping.
       revoked = true;
-      periodicTimer.fire();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitForLiveAnalysisAfter(
+        container,
+        () => periodicTimer.fire(),
+        (state) => state.status == LiveAnalysisStatus.paused,
+      );
 
       final pausedState = container.read(liveAnalysisProvider);
       expect(pausedState.status, LiveAnalysisStatus.paused);
@@ -706,8 +742,11 @@ void main() {
       container.listen(liveAnalysisProvider, (_, _) {});
 
       await container.read(liveCameraProvider.notifier).start();
-      await container.read(liveAnalysisProvider.notifier).start();
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await waitForLiveAnalysisAfter(
+        container,
+        () => container.read(liveAnalysisProvider.notifier).start(),
+        (state) => state.status == LiveAnalysisStatus.backingOff,
+      );
 
       final backingOff = container.read(liveAnalysisProvider);
       expect(backingOff.status, LiveAnalysisStatus.backingOff);

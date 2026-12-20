@@ -192,6 +192,7 @@ class LiveAssistanceSessionController
             'Frame capture and scene analysis are paused. Resume whenever you '
             'are ready.',
         latestSpokenText: spoken,
+        noticeMessage: notice,
         isTransitioning: _isTransitioning,
       ),
       LiveAnalysisStatus.stopped => LiveAssistanceSessionState(

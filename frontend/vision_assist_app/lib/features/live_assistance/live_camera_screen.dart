@@ -19,10 +19,13 @@ import 'providers/live_camera_state.dart';
 /// Displays the live camera preview, periodic assistance session status, and
 /// accessible Start / Pause / Resume / Stop controls.
 class LiveCameraScreen extends ConsumerStatefulWidget {
-  const LiveCameraScreen({super.key, required this.onExit});
+  const LiveCameraScreen({super.key, required this.onExit, this.canPop});
 
   /// Invoked when the user closes the live preview screen.
   final VoidCallback onExit;
+
+  /// Optional route-level hint indicating whether a previous route can be popped.
+  final bool? canPop;
 
   @override
   ConsumerState<LiveCameraScreen> createState() => _LiveCameraScreenState();
@@ -58,28 +61,49 @@ class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen> {
   Widget build(BuildContext context) {
     final cameraState = ref.watch(liveCameraProvider);
     final sessionState = ref.watch(liveSessionProvider);
+    final backButton = BackButton(onPressed: widget.onExit);
 
-    return switch (cameraState) {
+    final Widget screen = switch (cameraState) {
       LiveCameraLoading(:final message) => AppScaffold(
         title: 'Live Assistance',
+        leading: backButton,
         scrollable: false,
         body: LoadingStateView(message: message),
       ),
-      LiveCameraReady() => _buildReady(context, cameraState, sessionState),
-      LiveCameraStopped() => _buildStopped(context, sessionState),
-      LiveCameraError() => _buildError(cameraState),
+      LiveCameraReady() => _buildReady(
+        context,
+        cameraState,
+        sessionState,
+        backButton,
+      ),
+      LiveCameraStopped() => _buildStopped(context, sessionState, backButton),
+      LiveCameraError() => _buildError(cameraState, backButton),
     };
+
+    final allowsPop =
+        widget.canPop ?? (Navigator.maybeOf(context)?.canPop() ?? false);
+    return PopScope<Object?>(
+      canPop: allowsPop,
+      onPopInvokedWithResult: (bool didPop, Object? _) {
+        if (!didPop) {
+          widget.onExit();
+        }
+      },
+      child: screen,
+    );
   }
 
   Widget _buildReady(
     BuildContext context,
     LiveCameraReady cameraState,
     LiveAssistanceSessionState sessionState,
+    Widget backButton,
   ) {
     final theme = Theme.of(context);
     final sessionController = ref.read(liveSessionProvider.notifier);
     return AppScaffold(
       title: 'Live Assistance',
+      leading: backButton,
       scrollable: false,
       body: LayoutBuilder(
         builder: (context, constraints) {
@@ -245,10 +269,12 @@ class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen> {
   Widget _buildStopped(
     BuildContext context,
     LiveAssistanceSessionState sessionState,
+    Widget backButton,
   ) {
     final sessionController = ref.read(liveSessionProvider.notifier);
     return AppScaffold(
       title: 'Live Assistance',
+      leading: backButton,
       centerVertically: true,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -287,10 +313,11 @@ class _LiveCameraScreenState extends ConsumerState<LiveCameraScreen> {
     );
   }
 
-  Widget _buildError(LiveCameraError state) {
+  Widget _buildError(LiveCameraError state, Widget backButton) {
     final isBlocked = state.access == CameraAccess.blocked;
     return AppScaffold(
       title: 'Live Assistance',
+      leading: backButton,
       centerVertically: true,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
