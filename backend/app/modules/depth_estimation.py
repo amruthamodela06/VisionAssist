@@ -33,6 +33,12 @@ from app.core.exceptions import DepthEstimationError
 
 logger = logging.getLogger("visionassist.depth_estimation")
 
+# Debug visualizations (DEPTH_DEBUG_VISUALIZATION=true) are capped so a long-running
+# backend cannot fill the disk (issue #81 / BUG-020).
+_DEBUG_OUTPUT_DIR = Path(__file__).resolve().parents[2] / "outputs"
+_DEBUG_FILE_PREFIX = "depth_"
+_MAX_DEBUG_VISUALIZATIONS = 50
+
 
 @dataclass(slots=True)
 class DepthEstimationResult:
@@ -411,9 +417,6 @@ class DepthEstimator:
                 near_threshold=self._settings.depth_near_threshold,
                 middle_threshold=self._settings.depth_middle_threshold,
             )
-
-            if self._settings.depth_debug_visualization:
-                self._save_debug_visualization(normalized_map)
         except DepthEstimationError:
             raise
         except Exception as exc:
@@ -422,6 +425,10 @@ class DepthEstimator:
 
         post_ms = round((time.perf_counter() - post_start) * 1000.0, 2)
         self._last_postprocess_time_ms = post_ms
+
+        if self._settings.depth_debug_visualization:
+            # Best-effort diagnostics only: never let debug IO fail depth estimation.
+            self._save_debug_visualization(normalized_map)
 
         logger.info(
             "Depth estimation completed",
@@ -447,10 +454,39 @@ class DepthEstimator:
         )
 
     def _save_debug_visualization(self, normalized_map: np.ndarray) -> None:
-        """Persist a colorized debug depth map only when explicitly enabled."""
-        outputs_dir = Path(__file__).resolve().parents[2] / "outputs"
-        outputs_dir.mkdir(parents=True, exist_ok=True)
-        vis_u8 = np.clip(normalized_map * 255.0, 0, 255).astype(np.uint8)
-        colored = cv2.applyColorMap(vis_u8, cv2.COLORMAP_INFERNO)
-        out_path = outputs_dir / f"depth_{uuid.uuid4().hex[:12]}.png"
-        cv2.imwrite(str(out_path), colored)
+        """Persist a colorized debug depth map only when explicitly enabled.
+
+        Best-effort: any failure (including ``cv2.imwrite`` returning ``False``)
+        is logged and ignored, and only the newest ``_MAX_DEBUG_VISUALIZATIONS``
+        files are kept so the outputs directory cannot grow without bound.
+        """
+        try:
+            outputs_dir = _DEBUG_OUTPUT_DIR
+            outputs_dir.mkdir(parents=True, exist_ok=True)
+            vis_u8 = np.clip(normalized_map * 255.0, 0, 255).astype(np.uint8)
+            colored = cv2.applyColorMap(vis_u8, cv2.COLORMAP_INFERNO)
+            out_path = outputs_dir / f"{_DEBUG_FILE_PREFIX}{uuid.uuid4().hex[:12]}.png"
+            if not cv2.imwrite(str(out_path), colored):
+                logger.warning(
+                    "Depth debug visualization write failed; continuing without it"
+                )
+                return
+            _prune_debug_visualizations(outputs_dir)
+        except Exception:
+            logger.warning(
+                "Depth debug visualization could not be saved; continuing without it",
+                exc_info=True,
+            )
+
+
+def _prune_debug_visualizations(outputs_dir: Path) -> None:
+    """Delete the oldest debug depth maps beyond ``_MAX_DEBUG_VISUALIZATIONS``."""
+    files = sorted(
+        outputs_dir.glob(f"{_DEBUG_FILE_PREFIX}*.png"),
+        key=lambda path: path.stat().st_mtime,
+    )
+    for stale in files[: max(0, len(files) - _MAX_DEBUG_VISUALIZATIONS)]:
+        try:
+            stale.unlink()
+        except OSError:
+            logger.warning("Failed to prune old depth debug visualization", exc_info=True)

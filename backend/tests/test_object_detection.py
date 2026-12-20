@@ -234,3 +234,72 @@ def test_yolo_invalid_image_input_raises_domain_error() -> None:
     detector = ObjectDetector(model_factory=lambda _: _FakeYOLO())
     with pytest.raises(ObjectDetectionError, match="Invalid image"):
         detector.detect(np.array([]))
+
+
+# --- BUG-020 (#81): malformed predictions map to ObjectDetectionError ----------
+
+
+@pytest.mark.parametrize(
+    "bad_result",
+    [
+        # Non-numeric coordinate -> float() ValueError
+        _FakeResult(
+            boxes=_FakeBoxes(
+                xyxy=np.array([["a", "b", "c", "d"]], dtype=object),
+                conf=np.array([0.9]),
+                cls=np.array([0]),
+            ),
+            names={0: "person"},
+        ),
+        # None class id -> int() TypeError
+        _FakeResult(
+            boxes=_FakeBoxes(
+                xyxy=np.array([[1.0, 2.0, 3.0, 4.0]]),
+                conf=np.array([0.9]),
+                cls=np.array([None], dtype=object),
+            ),
+            names={0: "person"},
+        ),
+        # Boxes object missing xyxy/conf/cls -> AttributeError
+        _FakeResult(boxes=object(), names={0: "person"}),  # type: ignore[arg-type]
+    ],
+    ids=["non_numeric_coords", "none_class_id", "boxes_missing_attributes"],
+)
+def test_malformed_yolo_predictions_raise_domain_error(bad_result: _FakeResult) -> None:
+    """Malformed model output must surface as ObjectDetectionError, not raw errors."""
+
+    class _Model:
+        def predict(self, **_: Any) -> list[_FakeResult]:
+            return [bad_result]
+
+    detector = ObjectDetector(model_factory=lambda _path: _Model())
+    with pytest.raises(ObjectDetectionError, match="malformed predictions") as exc_info:
+        detector.detect(np.zeros((32, 32, 3), dtype=np.uint8))
+    assert not isinstance(exc_info.value, (ValueError, TypeError, AttributeError))
+    assert exc_info.value.__cause__ is not None
+
+
+def test_well_formed_yolo_predictions_unchanged_by_error_boundary() -> None:
+    """Happy-path normalization output stays identical."""
+    model = _FakeYOLO(
+        responses=[
+            [
+                _FakeResult(
+                    boxes=_FakeBoxes(
+                        xyxy=np.array([[10.4, 20.6, 100.0, 200.0]]),
+                        conf=np.array([0.91234]),
+                        cls=np.array([0]),
+                    ),
+                    names={0: "person"},
+                )
+            ]
+        ]
+    )
+    detector = ObjectDetector(model_factory=lambda _path: model)
+    assert detector.detect(np.zeros((240, 320, 3), dtype=np.uint8)) == [
+        {
+            "label": "person",
+            "confidence": 0.9123,
+            "bounding_box": {"x1": 10, "y1": 21, "x2": 100, "y2": 200},
+        }
+    ]

@@ -165,7 +165,15 @@ class ObjectDetector:
         elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
         self._last_inference_time_ms = elapsed_ms
 
-        detections = self._normalize_results(results, width=width, height=height)
+        try:
+            detections = self._normalize_results(results, width=width, height=height)
+        except ObjectDetectionError:
+            raise
+        except Exception as exc:
+            logger.exception("YOLO result normalization failed")
+            raise ObjectDetectionError(
+                "Object detection produced malformed predictions."
+            ) from exc
         logger.info(
             "YOLO inference completed",
             extra={

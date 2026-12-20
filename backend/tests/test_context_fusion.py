@@ -350,3 +350,96 @@ def test_service_handles_context_fusion_failure_gracefully() -> None:
     assert response.module_status.context_fusion.status == "error"
     assert response.module_status.context_fusion.error is not None
     assert "C:\\secret" not in response.module_status.context_fusion.error
+
+
+# --- BUG-020 (#81): non-dict / malformed bounding boxes degrade safely ---------
+
+
+@pytest.mark.parametrize(
+    "bad_bbox",
+    [
+        [10, 20, 30, 40],
+        "10,20,30,40",
+        12345,
+        (1, 2, 3, 4),
+        {"x1": "left", "y1": None, "x2": [1], "y2": float("nan")},
+        {"x1": float("inf"), "y1": 5, "x2": 2, "y2": 1},
+    ],
+    ids=["list", "string", "int", "tuple", "non_numeric_values", "inf_value"],
+)
+def test_fusion_survives_malformed_bounding_boxes(bad_bbox: Any) -> None:
+    """fuse() must not raise on non-dict or non-numeric object/OCR bounding boxes."""
+    fusion = ContextFusion()
+    result = fusion.fuse(
+        objects=[{"label": "thing", "confidence": 0.8, "bounding_box": bad_bbox}],
+        recognized_text=[{"text": "SIGN", "confidence": 0.9, "bounding_box": bad_bbox}],
+        depth=None,
+        image_width=640,
+        image_height=480,
+    )
+
+    obj = result["objects"][0]
+    text = result["recognized_text"][0]
+    assert result["status"] == "success"
+    assert obj["image_position"] is None
+    assert text["associated_object_id"] is None
+    for bbox in (obj["bounding_box"], text["bounding_box"]):
+        assert set(bbox) == {"x1", "y1", "x2", "y2"}
+        assert all(isinstance(v, int) and v >= 0 for v in bbox.values())
+
+
+def test_fusion_non_dict_bbox_falls_back_to_zero_box() -> None:
+    fusion = ContextFusion()
+    result = fusion.fuse(
+        objects=[{"label": "thing", "confidence": 0.8, "bounding_box": [10, 20, 30, 40]}],
+        recognized_text=[],
+        depth=None,
+        image_width=640,
+        image_height=480,
+    )
+    assert result["objects"][0]["bounding_box"] == {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
+
+
+def test_fusion_invalid_dict_bbox_fallback_is_unchanged() -> None:
+    """Existing fallback output for a numeric-but-invalid dict box stays identical."""
+    fusion = ContextFusion()
+    result = fusion.fuse(
+        objects=[
+            {
+                "label": "broken",
+                "confidence": 0.5,
+                "bounding_box": {"x1": 500, "y1": -5, "x2": 400, "y2": 400},
+            }
+        ],
+        recognized_text=[],
+        depth=None,
+        image_width=640,
+        image_height=480,
+    )
+    assert result["objects"][0]["bounding_box"] == {"x1": 500, "y1": 0, "x2": 400, "y2": 400}
+
+
+def test_fusion_valid_boxes_still_fuse_alongside_malformed_ones() -> None:
+    fusion = ContextFusion()
+    result = fusion.fuse(
+        objects=[
+            {"label": "bad", "confidence": 0.5, "bounding_box": "oops"},
+            {
+                "label": "door",
+                "confidence": 0.9,
+                "bounding_box": {"x1": 100, "y1": 100, "x2": 300, "y2": 400},
+            },
+        ],
+        recognized_text=[
+            {
+                "text": "EXIT",
+                "confidence": 0.95,
+                "bounding_box": {"x1": 150, "y1": 150, "x2": 250, "y2": 200},
+            }
+        ],
+        depth=None,
+        image_width=640,
+        image_height=480,
+    )
+    assert result["objects"][1]["image_position"] is not None
+    assert result["recognized_text"][0]["associated_object_id"] == "object_2"
