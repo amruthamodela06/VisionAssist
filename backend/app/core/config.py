@@ -25,6 +25,18 @@ _PLACEHOLDER_SECRET_MARKERS = (
 )
 
 
+def _getenv_nonempty(name: str, default: str) -> str:
+    """Return an environment variable, falling back to default when unset or blank.
+
+    Guards numeric settings against values such as ``PORT=""`` that would otherwise
+    crash ``int()``/``float()`` parsing at import time (issue #80 / BUG-019).
+    """
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip()
+
+
 def _parse_bool(value: str | None, default: bool = False) -> bool:
     """Parse a boolean environment variable string."""
     if value is None:
@@ -285,6 +297,22 @@ class Settings(BaseModel):
 
         return self
 
+    @model_validator(mode="after")
+    def _validate_depth_threshold_ordering(self) -> Settings:
+        """Reject inverted depth thresholds and normalization percentiles (BUG-019)."""
+        if self.depth_middle_threshold >= self.depth_near_threshold:
+            raise ValueError(
+                "DEPTH_MIDDLE_THRESHOLD must be less than DEPTH_NEAR_THRESHOLD "
+                f"(got middle={self.depth_middle_threshold}, near={self.depth_near_threshold})."
+            )
+        if self.depth_norm_low_percentile >= self.depth_norm_high_percentile:
+            raise ValueError(
+                "DEPTH_NORM_LOW_PERCENTILE must be less than DEPTH_NORM_HIGH_PERCENTILE "
+                f"(got low={self.depth_norm_low_percentile}, "
+                f"high={self.depth_norm_high_percentile})."
+            )
+        return self
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size in bytes."""
@@ -315,30 +343,28 @@ class Settings(BaseModel):
             debug=_parse_bool(os.getenv("DEBUG"), default=False),
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             host=os.getenv("HOST", "127.0.0.1"),
-            port=int(os.getenv("PORT", "8000")),
+            port=int(_getenv_nonempty("PORT", "8000")),
             api_auth_enabled=_parse_optional_bool(os.getenv("API_AUTH_ENABLED")),
             api_dev_bypass_auth=_parse_bool(os.getenv("API_DEV_BYPASS_AUTH"), default=False),
             api_token_signing_secret=_parse_optional_secret(
                 os.getenv("API_TOKEN_SIGNING_SECRET")
             ),
             api_pairing_secret=_parse_optional_secret(os.getenv("API_PAIRING_SECRET")),
-            api_token_ttl_seconds=int(os.getenv("API_TOKEN_TTL_SECONDS", "900")),
+            api_token_ttl_seconds=int(_getenv_nonempty("API_TOKEN_TTL_SECONDS", "900")),
             api_token_issuer=os.getenv("API_TOKEN_ISSUER", "visionassist-backend"),
             api_token_audience=os.getenv("API_TOKEN_AUDIENCE", "visionassist-mobile"),
-            auth_session_rate_limit_max_attempts=int(
-                os.getenv("AUTH_SESSION_RATE_LIMIT_MAX_ATTEMPTS", "10")
+            auth_session_rate_limit_max_attempts=int(_getenv_nonempty("AUTH_SESSION_RATE_LIMIT_MAX_ATTEMPTS", "10")
             ),
-            auth_session_rate_limit_window_seconds=int(
-                os.getenv("AUTH_SESSION_RATE_LIMIT_WINDOW_SECONDS", "60")
+            auth_session_rate_limit_window_seconds=int(_getenv_nonempty("AUTH_SESSION_RATE_LIMIT_WINDOW_SECONDS", "60")
             ),
             trust_proxy_headers=_parse_bool(os.getenv("TRUST_PROXY_HEADERS"), default=False),
             cors_origins=_parse_csv(os.getenv("CORS_ORIGINS"), default_origins),
-            max_upload_size_mb=int(os.getenv("MAX_UPLOAD_SIZE_MB", "10")),
-            max_image_pixels=int(os.getenv("MAX_IMAGE_PIXELS", "25000000")),
-            max_image_width=int(os.getenv("MAX_IMAGE_WIDTH", "8192")),
-            max_image_height=int(os.getenv("MAX_IMAGE_HEIGHT", "8192")),
+            max_upload_size_mb=int(_getenv_nonempty("MAX_UPLOAD_SIZE_MB", "10")),
+            max_image_pixels=int(_getenv_nonempty("MAX_IMAGE_PIXELS", "25000000")),
+            max_image_width=int(_getenv_nonempty("MAX_IMAGE_WIDTH", "8192")),
+            max_image_height=int(_getenv_nonempty("MAX_IMAGE_HEIGHT", "8192")),
             yolo_model_path=os.getenv("YOLO_MODEL_PATH", "yolo11n.pt"),
-            yolo_confidence_threshold=float(os.getenv("YOLO_CONFIDENCE_THRESHOLD", "0.25")),
+            yolo_confidence_threshold=float(_getenv_nonempty("YOLO_CONFIDENCE_THRESHOLD", "0.25")),
             yolo_device=os.getenv("YOLO_DEVICE", "cpu"),
             ocr_language=os.getenv("OCR_LANGUAGE", "en"),
             ocr_device=os.getenv("OCR_DEVICE", "cpu"),
@@ -350,37 +376,32 @@ class Settings(BaseModel):
             ocr_use_textline_orientation=_parse_bool(
                 os.getenv("OCR_USE_TEXTLINE_ORIENTATION"), default=False
             ),
-            ocr_min_confidence=float(os.getenv("OCR_MIN_CONFIDENCE", "0.0")),
+            ocr_min_confidence=float(_getenv_nonempty("OCR_MIN_CONFIDENCE", "0.0")),
             eager_load_models=_parse_bool(os.getenv("EAGER_LOAD_MODELS"), default=False),
-            max_concurrent_analyses=int(os.getenv("MAX_CONCURRENT_ANALYSES", "1")),
-            analysis_queue_timeout_seconds=float(
-                os.getenv("ANALYSIS_QUEUE_TIMEOUT_SECONDS", "5.0")
+            max_concurrent_analyses=int(_getenv_nonempty("MAX_CONCURRENT_ANALYSES", "1")),
+            analysis_queue_timeout_seconds=float(_getenv_nonempty("ANALYSIS_QUEUE_TIMEOUT_SECONDS", "5.0")
             ),
             depth_model_name=os.getenv(
                 "DEPTH_MODEL_NAME", "depth-anything/Depth-Anything-V2-Small-hf"
             ),
             depth_cache_dir=os.getenv("DEPTH_CACHE_DIR") or None,
             depth_device=os.getenv("DEPTH_DEVICE", "cpu"),
-            depth_input_size=int(os.getenv("DEPTH_INPUT_SIZE", "518")),
-            depth_norm_low_percentile=float(os.getenv("DEPTH_NORM_LOW_PERCENTILE", "2.0")),
-            depth_norm_high_percentile=float(os.getenv("DEPTH_NORM_HIGH_PERCENTILE", "98.0")),
-            depth_near_threshold=float(os.getenv("DEPTH_NEAR_THRESHOLD", "0.65")),
-            depth_middle_threshold=float(os.getenv("DEPTH_MIDDLE_THRESHOLD", "0.35")),
-            depth_box_central_fraction=float(os.getenv("DEPTH_BOX_CENTRAL_FRACTION", "0.6")),
+            depth_input_size=int(_getenv_nonempty("DEPTH_INPUT_SIZE", "518")),
+            depth_norm_low_percentile=float(_getenv_nonempty("DEPTH_NORM_LOW_PERCENTILE", "2.0")),
+            depth_norm_high_percentile=float(_getenv_nonempty("DEPTH_NORM_HIGH_PERCENTILE", "98.0")),
+            depth_near_threshold=float(_getenv_nonempty("DEPTH_NEAR_THRESHOLD", "0.65")),
+            depth_middle_threshold=float(_getenv_nonempty("DEPTH_MIDDLE_THRESHOLD", "0.35")),
+            depth_box_central_fraction=float(_getenv_nonempty("DEPTH_BOX_CENTRAL_FRACTION", "0.6")),
             depth_debug_visualization=_parse_bool(
                 os.getenv("DEPTH_DEBUG_VISUALIZATION"), default=False
             ),
-            fusion_ocr_containment_threshold=float(
-                os.getenv("FUSION_OCR_CONTAINMENT_THRESHOLD", "0.5")
+            fusion_ocr_containment_threshold=float(_getenv_nonempty("FUSION_OCR_CONTAINMENT_THRESHOLD", "0.5")
             ),
-            fusion_ocr_iou_threshold=float(
-                os.getenv("FUSION_OCR_IOU_THRESHOLD", "0.15")
+            fusion_ocr_iou_threshold=float(_getenv_nonempty("FUSION_OCR_IOU_THRESHOLD", "0.15")
             ),
-            fusion_spatial_gap_ratio=float(
-                os.getenv("FUSION_SPATIAL_GAP_RATIO", "0.05")
+            fusion_spatial_gap_ratio=float(_getenv_nonempty("FUSION_SPATIAL_GAP_RATIO", "0.05")
             ),
-            fusion_depth_diff_threshold=float(
-                os.getenv("FUSION_DEPTH_DIFF_THRESHOLD", "0.1")
+            fusion_depth_diff_threshold=float(_getenv_nonempty("FUSION_DEPTH_DIFF_THRESHOLD", "0.1")
             ),
             vlm_enabled=_parse_bool(os.getenv("VLM_ENABLED"), default=True),
             vlm_provider=os.getenv("VLM_PROVIDER", "ollama"),
@@ -389,10 +410,10 @@ class Settings(BaseModel):
                 vlm_allow_insecure_http=_parse_bool(
                 os.getenv("VLM_ALLOW_INSECURE_HTTP"), default=False
             ),
-            vlm_timeout_seconds=float(os.getenv("VLM_TIMEOUT_SECONDS", "180.0")),
-            vlm_max_tokens=int(os.getenv("VLM_MAX_TOKENS", "160")),
-            vlm_temperature=float(os.getenv("VLM_TEMPERATURE", "0.1")),
-            vlm_context_window=int(os.getenv("VLM_CONTEXT_WINDOW", "2048")),
+            vlm_timeout_seconds=float(_getenv_nonempty("VLM_TIMEOUT_SECONDS", "180.0")),
+            vlm_max_tokens=int(_getenv_nonempty("VLM_MAX_TOKENS", "160")),
+            vlm_temperature=float(_getenv_nonempty("VLM_TEMPERATURE", "0.1")),
+            vlm_context_window=int(_getenv_nonempty("VLM_CONTEXT_WINDOW", "2048")),
         )
 
 
