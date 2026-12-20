@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.routes import router as api_router
 from app.core.auth import AuthRateLimiter, extract_bearer_token, verify_session_token
-from app.core.concurrency import AnalysisConcurrencyLimiter
+from app.core.concurrency import AnalysisConcurrencyLimiter, warn_if_multiple_workers
 from app.core.config import Settings, get_settings
 from app.core.exceptions import UnauthorizedError, register_exception_handlers
 from app.modules.context_fusion import ContextFusion
@@ -122,6 +122,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         active_settings.validate_startup_security()
+        warn_if_multiple_workers()
         analysis_limiter.initialize()
         if active_settings.eager_load_models:
             analysis_service.preload_models()

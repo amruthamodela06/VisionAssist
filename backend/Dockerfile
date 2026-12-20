@@ -24,14 +24,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrender1 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install CPU-only PyTorch and TorchVision first so Ultralytics does not pull CUDA wheels
-COPY requirements.txt ./requirements.txt
+# Install the exact versions in requirements.lock (see scripts/update_requirements_lock.sh).
+# The lock pins CPU-only torch/torchvision (+cpu builds), which exist only on the
+# PyTorch CPU index, so Ultralytics can never pull CUDA wheels.
+COPY requirements.lock ./requirements.lock
 RUN python -m pip install --upgrade pip \
-    && pip install --no-cache-dir \
-        "torch>=2.5.0,<3.0.0" \
-        "torchvision>=0.20.0,<1.0.0" \
-        --index-url https://download.pytorch.org/whl/cpu \
-    && pip install --no-cache-dir -r requirements.txt
+    && pip install --no-cache-dir -r requirements.lock \
+        --extra-index-url https://download.pytorch.org/whl/cpu \
+    && pip check
 
 # Copy backend source code (weights and .env are excluded via .dockerignore)
 COPY app ./app
@@ -59,4 +59,7 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Exactly one worker: each worker would load its own copy of every model and
+# apply MAX_CONCURRENT_ANALYSES independently. The explicit flag also overrides
+# any WEB_CONCURRENCY value passed to the container.
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
