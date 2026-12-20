@@ -15,15 +15,67 @@ from app.modules.vlm import BaseVLMProvider, create_vlm_provider
 
 logger = logging.getLogger("visionassist.vlm_service")
 
+_MIN_CONFIDENT_OBJECT_FOR_PROMPT = 0.40
+
 _COORDINATE_ARRAY_RE = re.compile(
     r"^\[\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)*\s*\]$"
 )
+_NUMBERED_LIST_STUB_RE = re.compile(r"^\d+\.\s+\S+(?:\s+\S+)?\.?$")
+
+# Parenthetical or trailing metric fragments that can be safely removed if the
+# rest of the sentence is natural prose.
+_STRIPPABLE_METRIC_CLAUSE_RE = re.compile(
+    r"(?:\(\s*(?:(?:high|medium|low|unknown)\s+(?:confidence|ocr)"
+    r"|(?:object\s+detail\s+|confidence\s+|depth\s+)?score(?:\s*(?:of|:))?\s*\d+(?:\.\d+)?[^)]*"
+    r"|relative\s+depth(?:\s+(?:category|score))?(?:\s*(?::|of))?[^)]*"
+    r"|\d+(?:\.\d+)?%\s*(?:near|middle|far)[^)]*"
+    r"|verified\s+scene\s+context[^)]*)\s*\)"
+    r"|(?:(?<=\A)|(?<=[.!?]\s))(?:\s*)(?:Relative\s+depth\s+summary\s*:.*?(?:\.(?=\s|$)|$)"
+    r"|Relative\s+depth\s+information\s+is\s+unavailable\.?))",
+    re.IGNORECASE,
+)
+
+# Remaining internal metrics, pipeline names, or detection-report templates
+# that must not reach end users.
+_DISALLOWED_METADATA_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:object\s+detail\s+score|detail\s+score|confidence\s+score|"
+        r"depth\s+score|association\s+confidence|association\s+method|"
+        r"relative\s+depth\s+(?:category|summary|score|delta)|"
+        r"verified\s+scene\s+context)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b\d+\s+[a-z][a-z0-9 _-]{0,30}\bdetections?\s+(?:is|are)\s+present\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:score|confidence)\s*(?:of|:)?\s*0\.\d+\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:YOLO\d*\w*|PaddleOCR|Depth\s+Anything|Context\s+Fusion|VLM)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bOCR\b"),
+    re.compile(r"\b(?:object|text)_\d+\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:at\s+position\s+\d+(?:\.\d+)?\s+and\s+\d+(?:\.\d+)?|"
+        r"\d+(?:\.\d+)?%\s*(?:near|middle|far)|"
+        r"category\s+of\s+\d+(?:\.\d+)?%)\b",
+        re.IGNORECASE,
+    ),
+)
+
+_RAW_FACT_METRIC_RE = re.compile(
+    r"(?:\bscore\b|\bdetection(?:s)?\s+(?:is|are)\s+present\b|%"
+    r"|no\s+objects\s+or\s+text\s+were\s+detected|"
+    r"relative\s+depth\s+information\s+is\s+unavailable|"
+    r"\bobject_\d+\b|\bassociation_method\b)",
+    re.IGNORECASE,
+)
 
 _SYSTEM_PROMPT = (
-    "Describe what is visible in this scene in 2 to 4 plain English sentences for a visually impaired person "
-    "to hear via Text-to-Speech. Use the verified counts, labels, frame positions, relative depth categories "
-    "(near, middle, far), and clear readable text below, without inventing details, distances in meters or feet, "
-    "safety claims, or technical jargon."
+    "Describe what is visible in this image in 2 to 4 plain English sentences for Text-to-Speech "
+    "using near, middle, far depth when helpful, without inventing details, distances in meters or feet, "
+    "scores, percentages, or technical jargon."
 )
 
 _FALLBACK_SYSTEM_PROMPT = (
@@ -142,7 +194,9 @@ def serialize_scene_context(scene_context: dict[str, Any] | None) -> str:
         cleaned_facts = [
             re.sub(r"\bobject_\d+\s*", "", str(fact)).strip()
             for fact in scene_facts[:6]
-            if isinstance(fact, str) and fact.strip()
+            if isinstance(fact, str)
+            and fact.strip()
+            and not _RAW_FACT_METRIC_RE.search(fact)
         ]
         if cleaned_facts:
             parts.append("Key facts: " + " ".join(cleaned_facts))
@@ -150,20 +204,85 @@ def serialize_scene_context(scene_context: dict[str, Any] | None) -> str:
     return " ".join(parts) if parts else "Verified scene context is unavailable."
 
 
+def _is_confident_for_prompt(item: dict[str, Any]) -> bool:
+    """Keep strong detections or unit-test items without confidence; drop weak noise."""
+    raw_conf = item.get("confidence")
+    if raw_conf is None:
+        return True
+    try:
+        return float(raw_conf) >= _MIN_CONFIDENT_OBJECT_FOR_PROMPT
+    except (TypeError, ValueError):
+        return False
+
+
+def _serialize_prompt_hints(scene_context: dict[str, Any] | None) -> str:
+    """Build compact, plain-English visual hints free of scores, IDs, or percentages."""
+    if not isinstance(scene_context, dict) or not scene_context:
+        return "general visual surroundings"
+
+    hint_sections: list[str] = []
+    objects = scene_context.get("objects")
+    if isinstance(objects, list) and objects:
+        object_hints: list[str] = []
+        for obj in objects[:6]:
+            if not isinstance(obj, dict) or not _is_confident_for_prompt(obj):
+                continue
+            label = str(obj.get("label", "")).strip()
+            if not label:
+                continue
+            desc = label
+            pos = obj.get("image_position")
+            if isinstance(pos, dict) and pos.get("horizontal") and pos.get("vertical"):
+                desc += f" in {pos['vertical']} {pos['horizontal']}"
+            rel_depth = obj.get("relative_depth")
+            if isinstance(rel_depth, dict) and rel_depth.get("category"):
+                desc += f" ({rel_depth['category']} depth)"
+            object_hints.append(desc)
+        if object_hints:
+            hint_sections.append("elements " + ", ".join(object_hints))
+
+    recognized_text = scene_context.get("recognized_text")
+    if isinstance(recognized_text, list) and recognized_text:
+        text_hints = [
+            str(item["text"]).strip()
+            for item in recognized_text[:4]
+            if isinstance(item, dict)
+            and str(item.get("text", "")).strip()
+            and _is_confident_for_prompt(item)
+        ]
+        if text_hints:
+            hint_sections.append("readable text " + ", ".join(text_hints))
+
+    if not hint_sections:
+        return "general visual surroundings"
+    return "; ".join(hint_sections)
+
+
 def build_accessibility_prompts(
     scene_context: dict[str, Any] | None,
 ) -> tuple[str, str]:
-    """Construct system and user prompts grounded in Phase 4 context."""
-    serialized = serialize_scene_context(scene_context)
+    """Construct concise system and user prompts compatible with small VLMs."""
+    hints = _serialize_prompt_hints(scene_context)
     user_prompt = (
-        "Describe what is visible in this image in plain English sentences.\n"
-        f"Verified scene context: {serialized}"
+        f"Describe what is visible in this image for a listener (Verified scene context: {hints})."
     )
     return _SYSTEM_PROMPT, user_prompt
 
 
+def _strip_metric_clauses(text: str) -> tuple[str, bool]:
+    """Deterministically remove trailing/parenthetical metric artifacts if any."""
+    stripped, count = _STRIPPABLE_METRIC_CLAUSE_RE.subn(" ", text)
+    if count == 0:
+        return text, False
+    # Clean spacing and dangling punctuation introduced by stripping clauses.
+    normalized = re.sub(r"\s+", " ", stripped).strip()
+    normalized = re.sub(r"\s+([,.;:!?])", r"\1", normalized)
+    normalized = re.sub(r"\(\s*\)", "", normalized).strip()
+    return normalized, True
+
+
 def _clean_description(raw_text: str) -> str:
-    """Normalize whitespace, strip stray quotes, and reject non-prose artifacts."""
+    """Normalize prose, strip safe metric clauses, and reject leaked metadata."""
     cleaned = re.sub(r"\s+", " ", raw_text).strip()
     if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}:
         cleaned = cleaned[1:-1].strip()
@@ -182,6 +301,33 @@ def _clean_description(raw_text: str) -> str:
             "VLM returned a non-text scene description.",
             reason_code="malformed_response",
         )
+    if _NUMBERED_LIST_STUB_RE.match(cleaned):
+        raise VLMResponseError(
+            "VLM returned a list stub instead of a scene description.",
+            reason_code="malformed_response",
+        )
+
+    cleaned, had_stripped_metrics = _strip_metric_clauses(cleaned)
+    if not cleaned or not any(ch.isalpha() for ch in cleaned):
+        raise VLMResponseError(
+            "VLM output contained only internal metrics.",
+            reason_code="technical_metadata",
+        )
+
+    for pattern in _DISALLOWED_METADATA_PATTERNS:
+        if pattern.search(cleaned):
+            raise VLMResponseError(
+                "VLM output exposed internal detection metrics or technical metadata.",
+                reason_code="technical_metadata",
+            )
+
+    alpha_words = re.findall(r"[A-Za-z]+", cleaned)
+    if len(alpha_words) < (4 if had_stripped_metrics else 3):
+        raise VLMResponseError(
+            "VLM output was too short or fragmented to be a scene description.",
+            reason_code="technical_metadata" if had_stripped_metrics else "malformed_response",
+        )
+
     return cleaned
 
 

@@ -394,3 +394,160 @@ def test_vlm_service_fallback_retry_succeeds_once_and_does_not_retry_timeout() -
     with pytest.raises(VLMTimeoutError):
         timeout_service.describe_scene(image_bytes=b"fake-jpg", scene_context=None)
     assert len(timeout_provider.prompts) == 1
+
+
+def test_prompts_filter_raw_metrics_and_low_confidence_noise() -> None:
+    """Verify prompt builders drop raw scores/percentages/noise while preserving useful grounding."""
+    noisy_context = {
+        "objects": [
+            {
+                "object_id": "object_1",
+                "label": "fire hydrant",
+                "confidence": 0.2992,
+                "image_position": {"horizontal": "left", "vertical": "bottom"},
+                "relative_depth": {"score": 0.2011, "category": "near"},
+            },
+            {
+                "object_id": "object_2",
+                "label": "bus",
+                "confidence": 0.92,
+                "image_position": {"horizontal": "center", "vertical": "middle"},
+                "relative_depth": {"score": 0.55, "category": "middle"},
+            },
+        ],
+        "recognized_text": [
+            {"text": "EMT", "confidence": 0.98, "associated_object_id": "object_2"},
+            {"text": "blur", "confidence": 0.25, "associated_object_id": None},
+        ],
+        "scene_facts": [
+            "1 fire hydrant detection is present.",
+            "object_1 (fire hydrant) has a relative depth category of near (score 0.2011).",
+            "Relative depth summary: 20.1% near, 51.0% middle, 28.9% far.",
+        ],
+    }
+
+    serialized = serialize_scene_context(noisy_context)
+    assert "20.1%" not in serialized
+    assert "0.2011" not in serialized
+    assert "detection is present" not in serialized
+
+    _, user_prompt = build_accessibility_prompts(noisy_context)
+    assert "Verified scene context" in user_prompt
+    assert "bus in middle center (middle depth)" in user_prompt
+    assert "readable text EMT" in user_prompt
+    assert "fire hydrant" not in user_prompt
+    assert "0.2992" not in user_prompt
+    assert "20.1%" not in user_prompt
+    assert "blur" not in user_prompt
+
+
+def test_vlm_service_preserves_valid_prose_with_ordinary_numbers_and_strips_safe_clauses() -> None:
+    """Verify ordinary numbers/percentages pass and safe trailing metric clauses strip cleanly."""
+
+    class _SequenceProvider(BaseVLMProvider):
+        def __init__(self, responses: list[str]) -> None:
+            self._responses = list(responses)
+            self.calls = 0
+
+        @property
+        def provider_name(self) -> str:
+            return "ollama"
+
+        @property
+        def model_name(self) -> str:
+            return "moondream:latest"
+
+        def generate_description(
+            self, *, image_bytes: bytes, system_prompt: str, user_prompt: str
+        ) -> str:
+            self.calls += 1
+            return self._responses.pop(0)
+
+    ordinary_nums = (
+        "Two people walk near a storefront sign reading 50% off beside Route 24 buses."
+    )
+    p1 = _SequenceProvider([ordinary_nums])
+    r1 = VLMService(settings=Settings(), provider=p1).describe_scene(
+        image_bytes=b"fake-jpg",
+        scene_context=None,
+    )
+    assert r1.description == ordinary_nums
+    assert p1.calls == 1
+
+    trailing_clause = (
+        "A white exit sign for room 2004 is mounted on the wall. "
+        "Relative depth summary: 20.0% near, 50.0% middle, 30.0% far."
+    )
+    p2 = _SequenceProvider([trailing_clause])
+    r2 = VLMService(settings=Settings(), provider=p2).describe_scene(
+        image_bytes=b"fake-jpg",
+        scene_context=None,
+    )
+    assert r2.description == "A white exit sign for room 2004 is mounted on the wall."
+    assert p2.calls == 1
+
+    parenthetical_score = (
+        "A person stands near a blue transit bus (score 0.88, high confidence)."
+    )
+    p3 = _SequenceProvider([parenthetical_score])
+    r3 = VLMService(settings=Settings(), provider=p3).describe_scene(
+        image_bytes=b"fake-jpg",
+        scene_context=None,
+    )
+    assert r3.description == "A person stands near a blue transit bus."
+    assert p3.calls == 1
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        "",
+        "   ",
+        "[0.1, 0.2, 0.3, 0.4]",
+        "1. Chair",
+        "1 fire hydrant detection is present in this scene at the bottom left corner with an object detail score of 0.2992 and a relative depth category of 20.11%.",
+        "'STOP' in the image at position 25.5 and 50.9 (middle of screen).",
+        "YOLO11n detected object_1 with confidence 0.94 via Context Fusion OCR.",
+    ],
+)
+def test_vlm_service_rejects_leaked_metrics_and_uses_single_fallback(bad_output: str) -> None:
+    """Verify leaked metrics/technical artifacts trigger one caption fallback retry."""
+
+    class _SequenceProvider(BaseVLMProvider):
+        def __init__(self, responses: list[str]) -> None:
+            self._responses = list(responses)
+            self.calls = 0
+
+        @property
+        def provider_name(self) -> str:
+            return "ollama"
+
+        @property
+        def model_name(self) -> str:
+            return "moondream:latest"
+
+        def generate_description(
+            self, *, image_bytes: bytes, system_prompt: str, user_prompt: str
+        ) -> str:
+            self.calls += 1
+            return self._responses.pop(0)
+
+    provider = _SequenceProvider(
+        [
+            bad_output,
+            "A wooden-walled room with a television mounted on the right wall.",
+        ]
+    )
+    service = VLMService(settings=Settings(), provider=provider)
+    res = service.describe_scene(image_bytes=b"fake-jpg", scene_context=None)
+    assert res.description == "A wooden-walled room with a television mounted on the right wall."
+    assert provider.calls == 2
+
+    # If fallback also leaks internal metadata, fail cleanly so analysis returns partial_success.
+    both_bad = _SequenceProvider([bad_output, "object_1 score 0.45", "Never called"])
+    with pytest.raises(VLMResponseError):
+        VLMService(settings=Settings(), provider=both_bad).describe_scene(
+            image_bytes=b"fake-jpg",
+            scene_context=None,
+        )
+    assert both_bad.calls == 2
