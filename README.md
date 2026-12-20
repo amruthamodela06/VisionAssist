@@ -2,7 +2,7 @@
 
 An AI-powered real-time scene understanding and voice assistance system for visually impaired individuals.
 
-> **Current Stage:** Phase 5 — Vision-Language Model (`Ollama` + `moondream:latest`) integrated with YOLO11n, PaddleOCR, Depth Anything V2 Small, and Context Fusion. The Flutter Android app will be implemented in Phase 6.
+> **Current Stage:** Backend Phases 1–5 are complete: YOLO11n object detection, PaddleOCR, Depth Anything V2 Small relative depth, deterministic Context Fusion, and an `Ollama` (`moondream:latest`) Vision-Language Model, behind short-lived Bearer-token authentication. The Flutter Android app (Phase 6, [`frontend/vision_assist_app`](frontend/vision_assist_app/README.md)) is implemented through milestones M1–M5: camera capture and gallery analysis with spoken results, periodic Live Assistance, onboarding, local analysis history, and settings (speech, theme, backend pairing credential).
 
 ---
 
@@ -21,6 +21,8 @@ VisionAssist/
 │   │   │   └── routes.py
 │   │   ├── core/
 │   │   │   ├── __init__.py
+│   │   │   ├── auth.py               # HMAC-SHA256 session tokens + /auth/session rate limiter
+│   │   │   ├── concurrency.py        # Per-worker /analyze concurrency limiter
 │   │   │   ├── config.py
 │   │   │   └── exceptions.py
 │   │   ├── modules/
@@ -40,6 +42,7 @@ VisionAssist/
 │   ├── tests/
 │   │   ├── test_health.py
 │   │   ├── test_analyze.py
+│   │   ├── test_auth.py
 │   │   ├── test_object_detection.py
 │   │   ├── test_ocr.py
 │   │   ├── test_depth_estimation.py
@@ -51,7 +54,14 @@ VisionAssist/
 │   ├── .gitignore
 │   └── requirements.txt
 ├── frontend/
-│   └── vision_assist_app/
+│   └── vision_assist_app/            # Flutter Android client (see its README)
+│       ├── lib/
+│       │   ├── app/                  # App widget, GoRouter routes, providers
+│       │   ├── core/                 # API config, Dio client, errors, theme
+│       │   ├── features/             # analysis, auth, history, home, image_acquisition,
+│       │   │                         # live_assistance, onboarding, settings
+│       │   └── shared/               # API models and reusable widgets
+│       └── test/
 ├── datasets/
 │   ├── sample_images/
 │   └── evaluation/
@@ -60,8 +70,12 @@ VisionAssist/
 ├── docs/
 │   ├── analyze_timeouts.md
 │   ├── architecture.md
-│   └── api_contract.md
+│   ├── api_contract.md
+│   └── live_assistance_performance.md
+├── .github/
+│   └── pull_request_template.md
 ├── docker-compose.yml
+├── CONTRIBUTING.md
 ├── README.md
 └── .gitignore
 ```
@@ -87,7 +101,7 @@ This project is configured strictly for **CPU-only inference** on Windows (no NV
    pip install "torch>=2.5.0,<3.0.0" "torchvision>=0.20.0,<1.0.0" --index-url https://download.pytorch.org/whl/cpu
    ```
 
-3. Install the remaining Phase 2 dependencies (`fastapi`, `ultralytics`, `paddlepaddle` CPU, `paddleocr`, `opencv-contrib-python`, etc.):
+3. Install the remaining backend dependencies (`fastapi`, `ultralytics`, `paddlepaddle` CPU, `paddleocr`, `opencv-contrib-python`, etc.):
 
    ```powershell
    pip install -r requirements.txt
@@ -114,11 +128,14 @@ Key settings in `backend/.env.example`:
 - `OCR_USE_DOC_ORIENTATION_CLASSIFY=false`
 - `OCR_USE_DOC_UNWARPING=false`
 - `OCR_USE_TEXTLINE_ORIENTATION=false`
+- `OCR_MIN_CONFIDENCE=0.0` (drop recognized text below this confidence, `0.0`–`1.0`)
 - `EAGER_LOAD_MODELS=false` (`false` loads models lazily on first `/analyze` call and reuses them across requests; `true` preloads at startup)
+- `MAX_CONCURRENT_ANALYSES=1`, `ANALYSIS_QUEUE_TIMEOUT_SECONDS=5.0` (per-worker `/analyze` concurrency; extra requests wait up to the timeout, then get `503 service_busy`)
+- `MAX_UPLOAD_SIZE_MB=10`, `MAX_IMAGE_WIDTH=8192`, `MAX_IMAGE_HEIGHT=8192`, `MAX_IMAGE_PIXELS=25000000` (upload and decoded-image limits)
 - `DEPTH_MODEL_NAME=depth-anything/Depth-Anything-V2-Small-hf`
 - `DEPTH_DEVICE=cpu` (enforced CPU-only)
 - `DEPTH_INPUT_SIZE=518`
-- `DEPTH_CACHE_DIR=` (optional Hugging Face cache override; defaults to `%USERPROFILE%\.cache\huggingface` locally or `/root/.cache/huggingface` in Docker)
+- `DEPTH_CACHE_DIR=` (optional Hugging Face cache override; defaults to `%USERPROFILE%\.cache\huggingface` locally or `/home/appuser/.cache/huggingface` in Docker)
 - `DEPTH_NORM_LOW_PERCENTILE=2.0`, `DEPTH_NORM_HIGH_PERCENTILE=98.0`
 - `DEPTH_NEAR_THRESHOLD=0.65`, `DEPTH_MIDDLE_THRESHOLD=0.35`
 - `DEPTH_BOX_CENTRAL_FRACTION=0.6` (central box crop for object-depth median)
@@ -128,6 +145,7 @@ Key settings in `backend/.env.example`:
 - `VLM_ENABLED=true` (`false` disables VLM and sets `module_status.vlm.status = "disabled"`)
 - `VLM_PROVIDER=ollama`, `VLM_MODEL=moondream:latest`
 - `VLM_BASE_URL=http://localhost:11434` (local Windows) or `http://host.docker.internal:11434` (Docker → Windows host)
+- `VLM_ALLOW_INSECURE_HTTP=false` (remote `http://` VLM URLs are rejected unless set to `true`; `localhost`, loopback IPs, and `host.docker.internal` are always allowed)
 - `VLM_TIMEOUT_SECONDS=180`, `VLM_MAX_TOKENS=160`, `VLM_TEMPERATURE=0.1`, `VLM_CONTEXT_WINDOW=2048`
 - `ENVIRONMENT=development` (`development`, `staging`, or `production`)
 - `API_AUTH_ENABLED=true`, `API_DEV_BYPASS_AUTH=false` (set `API_DEV_BYPASS_AUTH=true` only for explicit local development without tokens; `staging`/`production` fail closed if enabled or if secrets are missing/placeholder)
@@ -135,6 +153,7 @@ Key settings in `backend/.env.example`:
 - `API_TOKEN_TTL_SECONDS=900` (15-minute short-lived HMAC-SHA256 Bearer tokens)
 - `AUTH_SESSION_RATE_LIMIT_MAX_ATTEMPTS=10`, `AUTH_SESSION_RATE_LIMIT_WINDOW_SECONDS=60`, `TRUST_PROXY_HEADERS=false`
 - `BIND_HOST=127.0.0.1` (Docker Compose host interface binding)
+- `CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080` (comma-separated; `*` is rejected outside local environments)
 
 ### Generating Backend Auth Secrets
 
@@ -207,7 +226,7 @@ VisionAssist includes a CPU-only Linux container setup (`python:3.11-slim-bookwo
 ### Docker Prerequisites
 
 - [Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/) installed and running with the **WSL 2 Linux container** backend enabled (`wsl --install` if WSL is not yet installed on Windows).
-- Port `8000` available on `127.0.0.1`.
+- Port `8000` available on `127.0.0.1`. Inside the container Uvicorn listens on `0.0.0.0:8000`, but Compose publishes it only on the host interface `BIND_HOST` (default `127.0.0.1`), so the API is not exposed to your LAN unless you explicitly set `BIND_HOST=0.0.0.0`.
 - Internet access on the first `/analyze` request so YOLO11n and PaddleOCR can download their pretrained CPU weights into the persistent Docker volumes.
 
 ### Docker Commands (Windows PowerShell)
@@ -266,11 +285,11 @@ From the repository root (`VisionAssist\`):
 
 ### Model Cache Persistence in Docker
 
-Model weights are **not** baked into the Docker image (`backend\.dockerignore` excludes `*.pt` and `.env`). Instead, `docker-compose.yml` mounts two named Docker volumes:
+Model weights are **not** baked into the Docker image (`backend\.dockerignore` excludes `*.pt` and `.env`). Instead, `docker-compose.yml` mounts three named Docker volumes:
 
 - `yolo_models` → `/models`: stores `yolo11n.pt` (~5.4 MB).
-- `paddle_cache` → `/root/.paddlex`: stores PaddleOCR/PaddleX models (`official_models/PP-OCRv6_medium_det` and `PP-OCRv6_medium_rec`).
-- `hf_cache` → `/root/.cache/huggingface`: stores Hugging Face `depth-anything/Depth-Anything-V2-Small-hf` weights.
+- `paddle_cache` → `/home/appuser/.paddlex`: stores PaddleOCR/PaddleX models (`official_models/PP-OCRv6_medium_det` and `PP-OCRv6_medium_rec`).
+- `hf_cache` → `/home/appuser/.cache/huggingface`: stores Hugging Face `depth-anything/Depth-Anything-V2-Small-hf` weights.
 
 Because these are named volumes, downloaded weights survive `docker compose restart`, `docker compose down`, and `docker compose up --build`. (Only `docker compose down -v` deletes the cached model volumes.)
 
@@ -301,7 +320,7 @@ See [docs/api_contract.md](docs/api_contract.md) for full schemas and [docs/arch
 
 - `GET /health` — Unauthenticated service health status and version (`0.1.0`). Returns minimal status fields only (no secrets or internal configuration).
 - `POST /auth/session` — Exchanges the configured runtime pairing credential (`API_PAIRING_SECRET`) for a short-lived (`15m`) HMAC-SHA256 Bearer token. Rate-limited per client IP.
-- `POST /analyze` — Requires `Authorization: Bearer <token>` (unless explicit local `API_DEV_BYPASS_AUTH=true`). Accepts `multipart/form-data` (`file`: JPEG, JPG, PNG, or WebP up to 10 MB), validates the image in memory, runs YOLO11n and PaddleOCR sequentially on CPU, and returns detections, recognized text, per-module status, and measured `timings_ms`.
+- `POST /analyze` — Requires `Authorization: Bearer <token>` (unless explicit local `API_DEV_BYPASS_AUTH=true`). Accepts `multipart/form-data` (`file`: JPEG, JPG, PNG, or WebP up to 10 MB), validates the image in memory, then runs YOLO11n object detection, PaddleOCR, Depth Anything V2 Small relative depth, Context Fusion, and the VLM (if `VLM_ENABLED=true`) sequentially on CPU. Returns detections with relative depth, recognized text, the depth summary, fused scene context, an optional `scene_description`, per-module status, and measured `timings_ms`. Partial module failures still return `200 OK` with `status: "partial_success"`.
 
 ```powershell
 # Health check
@@ -371,7 +390,7 @@ Live CPU verification (downloads/uses `depth-anything/Depth-Anything-V2-Small-hf
 
 ## Known CPU Performance Limitations
 
-- Inference runs sequentially on CPU; this phase benchmarks single-image processing and **does not** provide real-time video streaming.
+- Inference runs sequentially on CPU, one image at a time. There is **no** continuous video streaming: Live Assistance in the Flutter app samples a camera frame periodically (default every `15s`) and sends each frame to `/analyze`.
 - Measured warm CPU latencies on Windows (Python 3.11.8):
   - **YOLO11n:** ~75–125 ms per image (640×480 to 810×1080).
   - **PaddleOCR (`PP-OCRv6_medium` with `enable_mkldnn=False`):** ~6.6 s on a 640×480 sign image (2 text regions) and ~17.9 s on an 810×1080 street scene (7 text regions).

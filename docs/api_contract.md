@@ -1,4 +1,4 @@
-# VisionAssist API Contract (Phase 5)
+# VisionAssist API Contract
 
 Base URL (local development): `http://127.0.0.1:8000`
 
@@ -39,7 +39,7 @@ Exchanges a backend pairing credential (`API_PAIRING_SECRET`) for a short-lived 
 
 ```json
 {
-  "access_token": "<base64url-payload>.<base64url-signature>",
+  "access_token": "<base64url-header>.<base64url-payload>.<base64url-signature>",
   "token_type": "bearer",
   "expires_in": 900
 }
@@ -144,17 +144,54 @@ Upload an image for validation, YOLO11n object detection, PaddleOCR text recogni
           "bounding_box": { "x1": 4, "y1": 229, "x2": 796, "y2": 728 },
           "image_position": { "horizontal": "center", "vertical": "middle" },
           "relative_depth": { "score": 0.3614, "category": "middle" },
+          "associated_text": [
+            {
+              "text": "EMT",
+              "confidence": 0.9999,
+              "bounding_box": { "x1": 453, "y1": 327, "x2": 476, "y2": 338 },
+              "association_method": "containment",
+              "association_confidence": 1.0
+            }
+          ]
+        },
+        {
+          "object_id": "object_2",
+          "label": "person",
+          "confidence": 0.6219,
+          "bounding_box": { "x1": 0, "y1": 556, "x2": 69, "y2": 872 },
+          "image_position": { "horizontal": "left", "vertical": "middle" },
+          "relative_depth": { "score": 0.6765, "category": "near" },
           "associated_text": []
         }
       ],
-      "recognized_text": [],
-      "relationships": [],
+      "recognized_text": [
+        {
+          "text": "EMT",
+          "confidence": 0.9999,
+          "bounding_box": { "x1": 453, "y1": 327, "x2": 476, "y2": 338 },
+          "associated_object_id": "object_1",
+          "association_method": "containment",
+          "association_confidence": 1.0
+        }
+      ],
+      "relationships": [
+        { "subject_id": "object_1", "relation": "overlapping", "object_id": "object_2", "evidence": { "iou": 0.0275 } },
+        { "subject_id": "object_2", "relation": "left_of", "object_id": "object_1", "evidence": { "horizontal_center_delta": 0.4512 } },
+        { "subject_id": "object_1", "relation": "above", "object_id": "object_2", "evidence": { "vertical_center_delta": 0.2181 } },
+        { "subject_id": "object_2", "relation": "closer_than", "object_id": "object_1", "evidence": { "relative_depth_delta": 0.3151 } }
+      ],
       "scene_facts": [
         "1 bus detection is present.",
-        "object_1 (bus) is located in the middle center of the image frame."
+        "1 person detection is present.",
+        "object_1 (bus) is located in the middle center of the image frame.",
+        "object_1 (bus) has a relative depth category of middle (score 0.3614).",
+        "object_2 (person) is located in the middle left of the image frame.",
+        "object_2 (person) has a relative depth category of near (score 0.6765).",
+        "Recognized text 'EMT' is associated with object_1 (bus) via containment.",
+        "Relative depth summary: 18.4% near, 35.6% middle, 46.0% far."
       ]
     },
-    "scene_description": "An electric transit bus is parked in the center of the street with EMT MADRID visible on its side, and four people are nearby.",
+    "scene_description": "A bus with EMT written on its side is in the center of the street, and a person is standing close by on the left."
   },
   "module_status": {
     "object_detection": {
@@ -240,6 +277,7 @@ All handled input-validation and capacity errors return a standardized `ErrorRes
 | `401 Unauthorized` | `unauthorized` | Missing, malformed, invalid, or expired Bearer token (`POST /analyze`) or invalid pairing credential (`POST /auth/session`). Includes `WWW-Authenticate: Bearer`. |
 | `413 Content Too Large` | `payload_too_large` | Upload exceeds `MAX_UPLOAD_SIZE_MB`. |
 | `415 Unsupported Media Type` | `unsupported_media_type` | Declared content type or decoded image format is not JPEG/PNG/WebP. |
+| `422 Unprocessable Content` | `validation_error` | Request body or form fields fail validation (for example, `POST /analyze` without a `file` field, or `POST /auth/session` without `pairing_credential`). |
 | `429 Too Many Requests` | `rate_limit_exceeded` | Rate limit exceeded on `POST /auth/session`. Includes `Retry-After` header. |
 | `500 Internal Server Error` | `internal_server_error` | Unhandled server error. |
 | `503 Service Unavailable` | `service_busy` | Process-local concurrent analysis capacity (`MAX_CONCURRENT_ANALYSES`) is busy beyond `ANALYSIS_QUEUE_TIMEOUT_SECONDS`. |

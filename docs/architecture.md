@@ -1,6 +1,6 @@
 # VisionAssist Backend Architecture
 
-This document describes the modular backend architecture across **Phase 1** (foundation), **Phase 2** (CPU object detection and OCR), **Phase 3** (CPU monocular depth estimation and object-depth association), **Phase 4** (deterministic context fusion), and **Phase 5** (provider-independent VLM scene description).
+This document describes the modular backend architecture across **Phase 1** (foundation), **Phase 2** (CPU object detection and OCR), **Phase 3** (CPU monocular depth estimation and object-depth association), **Phase 4** (deterministic context fusion), and **Phase 5** (provider-independent VLM scene description), plus a short overview of the **Phase 6** Flutter Android client (milestones M1–M5) at the end.
 
 ## Design Principles
 
@@ -26,6 +26,7 @@ app/services/analysis_service.py  (Validation + sequential CPU pipeline + object
    │
    ├──► app/core/config.py        (Environment-backed Settings; CPU-only & fail-closed security validation)
    ├──► app/core/auth.py          (HMAC-SHA256 session tokens, constant-time pairing verification, rate limiter)
+   ├──► app/core/concurrency.py   (Per-worker /analyze concurrency limiter → 503 service_busy)
    ├──► app/core/exceptions.py    (Domain exceptions & standardized JSON error responses)
    ├──► app/schemas/response.py   (Pydantic response contracts, module_status, timings_ms)
    └──► app/modules/              (AI pipeline components)
@@ -54,4 +55,20 @@ app/services/vlm_service.py     (Phase 5: Context serialization, accessibility p
 | `app/services/vlm_service.py` | Implements `VLMService` to serialize Phase 4 context compactly, build grounded TTS-ready accessibility prompts, and validate/clean generated descriptions. |
 | `app/core/config.py` | Loads `.env` settings via `python-dotenv`, validates CPU-only constraints (`yolo_device`, `ocr_device`, `depth_device == "cpu"`), and configures upload/dimension limits and process-local concurrency. |
 | `app/core/exceptions.py` | Defines HTTP validation/capacity errors (`ImageDimensionsExceededError`, `ServiceBusyError`, etc.) and module exceptions (`ObjectDetectionError`, `OCRError`, `DepthEstimationError`, `ContextFusionError`, `VLMError`). |
-| `app/schemas/response.py` | Defines `HealthResponse`, `ImageMetadata`, `BoundingBox`, `RelativeDepthEstimate`, `DetectedObject`, `RecognizedText`, `DepthAnalysis`, `AnalysisResult`, `ModuleStatusSummary`, `TimingsMetadata`, `AnalyzeResponse`, and `ErrorResponse`. |
+| `app/schemas/response.py` | Defines `HealthResponse`, `AuthSessionRequest`, `AuthSessionResponse`, `ImageMetadata`, `BoundingBox`, `RelativeDepthEstimate`, `DetectedObject`, `RecognizedText`, `DepthAnalysis`, Phase 4 context models (`ImagePosition`, `FusedRelativeDepth`, `AssociatedTextItem`, `FusedObject`, `FusedRecognizedText`, `SpatialRelationship`, `ContextFusionResult`), `AnalysisResult`, `ModuleStatusSummary`, `TimingsMetadata`, `AnalyzeResponse`, and `ErrorResponse`. |
+
+## Flutter Android Client (Phase 6)
+
+The client lives in [`frontend/vision_assist_app`](../frontend/vision_assist_app/README.md) (Flutter, Riverpod, GoRouter, Dio) and talks to the backend only through `GET /health`, `POST /auth/session`, and `POST /analyze` as specified in [api_contract.md](api_contract.md).
+
+| Path | Responsibility |
+| :--- | :--- |
+| `lib/app/` | Root widget, GoRouter routes (`/`, `/onboarding`, `/camera`, `/gallery`, `/live-assistance`, `/analysis`, `/history`, `/settings`), and app-wide providers. |
+| `lib/core/` | Backend URL configuration, Dio client, typed API exceptions, theme, routes, and spacing constants. |
+| `lib/features/auth/` | Exchanges the runtime pairing credential for short-lived Bearer tokens; the credential is stored with the Android Keystore (never bundled in the APK). |
+| `lib/features/image_acquisition/` | Camera capture and gallery picking with permission handling, image validation, and user-cancellable uploads. |
+| `lib/features/analysis/` | `AnalysisRepository` (Dio), results screen, scene summary, and text-to-speech playback. |
+| `lib/features/live_assistance/` | Periodic camera-frame sampling (default every `15s`), live analysis, and spoken updates (see [live_assistance_performance.md](live_assistance_performance.md)). |
+| `lib/features/history/` | Bounded local analysis history with persisted images. |
+| `lib/features/onboarding/`, `lib/features/settings/` | First-run guide; speech, theme, live-capture, and backend pairing settings. |
+| `lib/shared/` | Dart models mirroring the API contract and reusable accessible widgets. |
