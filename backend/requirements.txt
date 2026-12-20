@@ -6,8 +6,9 @@ pillow>=10.4.0,<12.0.0
 numpy>=1.26.0,<2.4.0
 python-multipart>=0.0.9,<1.0.0
 python-dotenv>=1.0.1,<2.0.0
-pytest>=8.0.0,<9.0.0
+# httpx is a runtime dependency (VLM client in app/modules/vlm.py).
 httpx>=0.27.0,<1.0.0
+# Runtime dependencies only. Test tooling lives in requirements-dev.txt.
 
 # Phase 2: CPU-only computer vision & OCR
 # Install CPU-only torch/torchvision first via:

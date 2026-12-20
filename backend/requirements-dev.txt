@@ -1,0 +1,6 @@
+# Local development and test dependencies (not installed in the Docker runtime image).
+# Install CPU-only torch/torchvision first (see requirements.txt), then:
+#   pip install -r requirements-dev.txt
+-r requirements.txt
+
+pytest>=8.0.0,<9.0.0

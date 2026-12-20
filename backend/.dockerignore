@@ -12,6 +12,10 @@ __pycache__/
 .coverage
 htmlcov/
 
+# Tests and dev-only tooling (not part of the runtime image)
+tests/
+requirements-dev.txt
+
 # Local secrets and environment files (keep .env outside the image)
 .env
 .env.*

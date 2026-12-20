@@ -49,7 +49,8 @@ VisionAssist/
 │   │   └── .gitkeep
 │   ├── .env.example
 │   ├── .gitignore
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── requirements-dev.txt
 ├── frontend/
 │   └── vision_assist_app/
 ├── datasets/
@@ -87,11 +88,13 @@ This project is configured strictly for **CPU-only inference** on Windows (no NV
    pip install "torch>=2.5.0,<3.0.0" "torchvision>=0.20.0,<1.0.0" --index-url https://download.pytorch.org/whl/cpu
    ```
 
-3. Install the remaining Phase 2 dependencies (`fastapi`, `ultralytics`, `paddlepaddle` CPU, `paddleocr`, `opencv-contrib-python`, etc.):
+3. Install the remaining Phase 2 dependencies (`fastapi`, `ultralytics`, `paddlepaddle` CPU, `paddleocr`, `opencv-contrib-python`, etc.) plus the test tooling (`pytest`):
 
    ```powershell
-   pip install -r requirements.txt
+   pip install -r requirements-dev.txt
    ```
+
+   *`requirements-dev.txt` includes everything in `requirements.txt` plus `pytest`. The Docker image installs only `requirements.txt` (runtime dependencies).*
 
 4. Create a local `.env` file from the template:
 
@@ -252,10 +255,13 @@ From the repository root (`VisionAssist\`):
    curl.exe -X POST "http://127.0.0.1:8000/analyze" -H "Authorization: Bearer $($session.access_token)" -F "file=@datasets\sample_images\test.jpg"
    ```
 
-6. **Run the automated unit/integration test suite inside the container:**
+6. **Run the automated unit/integration test suite:**
+
+   The runtime image does not include `tests/` or `pytest`. Run the suite locally from `backend` in the virtual environment set up with `requirements-dev.txt` (see [Testing](#testing)):
 
    ```powershell
-   docker compose exec backend python -m pytest -v
+   cd backend
+   .\.venv\Scripts\python.exe -m pytest -v
    ```
 
 7. **Stop the container (keeps persistent model volumes):**
