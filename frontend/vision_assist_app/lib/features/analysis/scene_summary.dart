@@ -43,7 +43,7 @@ class SceneSummary {
     final objects = _objects(response);
     final texts = [
       for (final item in analysis.recognizedText)
-        if (item.text.trim().isNotEmpty) item.text.trim(),
+        if (isReadableText(item.text)) item.text.trim(),
     ];
     final generated = analysis.sceneDescription?.trim() ?? '';
     final searchedEverything =
@@ -65,6 +65,14 @@ class SceneSummary {
       isEmpty: hasNoFindings && searchedEverything,
     );
   }
+
+  /// Whether recognized [text] has a letter or digit worth showing or reading
+  /// aloud. Symbol-only strings such as `|`, `--` or `::` are OCR noise from
+  /// edges and textures. The backend drops them too, and also drops text
+  /// below its confidence threshold (`OCR_MIN_CONFIDENCE`).
+  static bool isReadableText(String text) => _letterOrDigit.hasMatch(text);
+
+  static final RegExp _letterOrDigit = RegExp(r'[\p{L}\p{N}]', unicode: true);
 
   /// Android speech engines reject text longer than 4000 characters.
   static const int maxDescriptionLength = 3500;
@@ -100,7 +108,7 @@ class SceneSummary {
             position: item.imagePosition,
             texts: [
               for (final text in item.associatedText)
-                if (text.text.trim().isNotEmpty) text.text.trim(),
+                if (isReadableText(text.text)) text.text.trim(),
             ],
           ),
       ];
