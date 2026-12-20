@@ -83,6 +83,7 @@ class _FakeTimer implements Timer {
 
 class _ControllableAnalysisRepository implements AnalysisRepository {
   Completer<AnalyzeResponse>? gate;
+  Object? nextError;
   final List<CancelToken?> tokens = [];
   int calls = 0;
 
@@ -100,6 +101,10 @@ class _ControllableAnalysisRepository implements AnalysisRepository {
   }) async {
     calls++;
     tokens.add(cancelToken);
+    final error = nextError;
+    if (error != null) {
+      throw error;
+    }
     final pending = gate;
     if (pending != null) {
       cancelToken?.whenCancel.then((_) {
@@ -322,5 +327,31 @@ void main() {
       speechGateway.calls.sublist(callsBeforeRestartStart),
       contains('speak: Scene update 1.'),
     );
+  });
+
+  test('preserves 401/403 authentication error notice when LiveAnalysisController pauses', () async {
+    await container.read(liveCameraProvider.notifier).start();
+    repository.nextError = const HttpApiException(
+      statusCode: 401,
+      errorCode: 'unauthorized',
+      message: 'Backend authentication failed. Check your pairing credential in Settings.',
+    );
+
+    await sessionController.start();
+    await flush();
+
+    expect(state().phase, LiveSessionPhase.paused);
+    expect(
+      state().noticeMessage,
+      'Backend authentication failed. Check your pairing credential in Settings.',
+    );
+
+    // Explicit resume clears prior auth error and resumes cleanly when backend succeeds.
+    repository.nextError = null;
+    await sessionController.resume();
+    await flush();
+
+    expect(state().phase, LiveSessionPhase.running);
+    expect(state().noticeMessage, isNull);
   });
 }

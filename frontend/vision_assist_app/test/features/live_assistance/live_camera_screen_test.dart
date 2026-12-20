@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:vision_assist_app/app/router.dart';
 import 'package:vision_assist_app/core/constants/app_spacing.dart';
+import 'package:vision_assist_app/core/errors/api_exceptions.dart';
 import 'package:vision_assist_app/core/theme/app_theme.dart';
 import 'package:vision_assist_app/features/analysis/providers/analysis_providers.dart';
 import 'package:vision_assist_app/features/analysis/providers/speech_controller.dart';
@@ -34,6 +35,7 @@ void main() {
   Future<void> pumpLiveScreen(
     WidgetTester tester, {
     VoidCallback? onExit,
+    bool? canPop,
     ThemeData? theme,
     double textScale = 1,
   }) async {
@@ -52,7 +54,7 @@ void main() {
                 .copyWith(textScaler: TextScaler.linear(textScale)),
             child: child!,
           ),
-          home: LiveCameraScreen(onExit: onExit ?? () {}),
+          home: LiveCameraScreen(onExit: onExit ?? () {}, canPop: canPop),
         ),
       ),
     );
@@ -298,6 +300,65 @@ void main() {
       camera.openError = const CameraGatewayException('Camera disconnected.');
       await pumpLiveScreen(tester, theme: AppTheme.darkTheme, textScale: 2.5);
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'displays and announces 401/403 error notice in paused UI when authentication fails',
+    (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await pumpLiveScreen(tester);
+        repository.error = const HttpApiException(
+          statusCode: 403,
+          errorCode: 'forbidden',
+          message: 'Pairing credential rejected.',
+        );
+
+        await tester.tap(find.text('Start Live Assistance'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Live assistance paused'), findsOneWidget);
+        expect(find.text('Resume Assistance'), findsOneWidget);
+        expect(find.text('Pairing credential rejected.'), findsOneWidget);
+        final noticeSemantics = tester
+            .getSemantics(find.text('Pairing credential rejected.'))
+            .getSemanticsData();
+        expect(noticeSemantics.flagsCollection.isLiveRegion, isTrue);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  testWidgets(
+    'exposes accessible BackButton and root-aware PopScope wired to onExit',
+    (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        var exitCount = 0;
+        await pumpLiveScreen(tester, canPop: false, onExit: () => exitCount++);
+
+        final backButton = find.byType(BackButton);
+        expect(backButton, findsOneWidget);
+        final size = tester.getSize(backButton);
+        expect(size.width, greaterThanOrEqualTo(AppSpacing.minTouchTargetSize));
+        expect(
+          size.height,
+          greaterThanOrEqualTo(AppSpacing.minTouchTargetSize),
+        );
+        expect(tester.getSemantics(backButton).label, contains('Back'));
+
+        await tester.tap(backButton);
+        await tester.pumpAndSettle();
+        expect(exitCount, 1);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(exitCount, 2);
+      } finally {
+        handle.dispose();
+      }
     },
   );
 }
