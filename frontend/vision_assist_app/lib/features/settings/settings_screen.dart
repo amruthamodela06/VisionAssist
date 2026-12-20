@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -47,8 +48,49 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   static const List<int> _intervalPresets = <int>[10, 15, 20, 30];
 
+  late final TextEditingController _backendUrlController;
+  String? _syncedCustomUrl;
+  bool _isBackendUrlDirty = false;
+  bool _isSavingBackendUrl = false;
+  String? _backendUrlError;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialUrl = ref.read(appSettingsProvider).customApiBaseUrl;
+    _syncedCustomUrl = initialUrl;
+    _backendUrlController = TextEditingController(text: initialUrl ?? '');
+  }
+
+  @override
+  void dispose() {
+    _backendUrlController.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<String?>(appSettingsProvider.select((s) => s.customApiBaseUrl), (
+      previous,
+      next,
+    ) {
+      if (next == _syncedCustomUrl) {
+        return;
+      }
+      _syncedCustomUrl = next;
+      if (!_isBackendUrlDirty) {
+        final nextText = next ?? '';
+        if (_backendUrlController.text != nextText) {
+          _backendUrlController.text = nextText;
+        }
+        if (_backendUrlError != null) {
+          setState(() {
+            _backendUrlError = null;
+          });
+        }
+      }
+    });
+
     final settings = ref.watch(appSettingsProvider);
     final settingsController = ref.read(appSettingsProvider.notifier);
     final authState = ref.watch(backendAuthProvider);
@@ -81,6 +123,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           gap,
           _buildLiveAssistanceCard(context, settings, settingsController),
+          gap,
+          _buildBackendConnectionCard(context, settings, settingsController),
           gap,
           _buildBackendAuthCard(context, authState, authController),
           gap,
@@ -306,6 +350,168 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
     );
+  }
+
+  String? _resolveEffectiveBaseUrl(AppSettings settings) {
+    try {
+      return settings.toApiConfig().normalizedBaseUrl;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  Widget _buildBackendConnectionCard(
+    BuildContext context,
+    AppSettings settings,
+    AppSettingsController controller,
+  ) {
+    final theme = Theme.of(context);
+    final effectiveUrl = _resolveEffectiveBaseUrl(settings);
+    final urlHint = kReleaseMode
+        ? 'https://api.example.com'
+        : 'http://127.0.0.1:8000';
+
+    return AppSectionCard(
+      icon: Icons.dns_outlined,
+      title: 'Backend Connection',
+      subtitle: 'Configure the backend server URL used for analysis and session pairing.',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            liveRegion: true,
+            label: effectiveUrl != null
+                ? 'Effective URL: $effectiveUrl'
+                : 'Effective URL: Not configured',
+            child: ExcludeSemantics(
+              child: Text(
+                effectiveUrl != null
+                    ? 'Effective URL: $effectiveUrl'
+                    : 'Effective URL: Not configured (HTTPS required)',
+                style: theme.textTheme.titleSmall,
+              ),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            settings.customApiBaseUrl != null
+                ? 'Using saved custom backend URL.'
+                : 'Using default configured backend URL.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            controller: _backendUrlController,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            enableSuggestions: false,
+            enabled: !_isSavingBackendUrl,
+            textInputAction: TextInputAction.done,
+            onChanged: (_) {
+              _isBackendUrlDirty = true;
+              if (_backendUrlError != null) {
+                setState(() {
+                  _backendUrlError = null;
+                });
+              }
+            },
+            onSubmitted: (_) =>
+                _isSavingBackendUrl ? null : _saveBackendUrl(controller),
+            decoration: InputDecoration(
+              labelText: 'Custom backend URL',
+              hintText: urlHint,
+              border: const OutlineInputBorder(),
+              errorText: _backendUrlError,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          PrimaryActionButton(
+            label: 'Save URL',
+            icon: Icons.save_outlined,
+            isLoading: _isSavingBackendUrl,
+            semanticHint: 'Validates and saves the custom backend URL',
+            onPressed: _isSavingBackendUrl
+                ? null
+                : () => _saveBackendUrl(controller),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          SecondaryActionButton(
+            label: 'Clear URL',
+            icon: Icons.restart_alt,
+            semanticHint:
+                'Clears the custom backend URL and restores the default URL',
+            onPressed: _isSavingBackendUrl
+                ? null
+                : () => _clearBackendUrl(controller),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _saveBackendUrl(AppSettingsController controller) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final raw = _backendUrlController.text;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      await _clearBackendUrl(controller);
+      return;
+    }
+
+    setState(() {
+      _isSavingBackendUrl = true;
+      _backendUrlError = null;
+    });
+
+    final saved = await controller.setCustomApiBaseUrl(trimmed);
+    if (!mounted) return;
+
+    if (!saved) {
+      setState(() {
+        _isSavingBackendUrl = false;
+        _isBackendUrlDirty = true;
+        _backendUrlError = kReleaseMode
+            ? 'Enter a valid HTTPS backend URL (for example, https://api.example.com).'
+            : 'Enter a valid HTTP or HTTPS backend URL (for example, http://127.0.0.1:8000).';
+      });
+      return;
+    }
+
+    final persisted = ref.read(appSettingsProvider).customApiBaseUrl;
+    setState(() {
+      _isSavingBackendUrl = false;
+      _syncedCustomUrl = persisted;
+      _isBackendUrlDirty = false;
+      _backendUrlError = null;
+      _backendUrlController.text = persisted ?? '';
+    });
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(content: Text('Backend URL saved.')));
+  }
+
+  Future<void> _clearBackendUrl(AppSettingsController controller) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() {
+      _isSavingBackendUrl = true;
+      _backendUrlError = null;
+    });
+    await controller.setCustomApiBaseUrl(null);
+    if (!mounted) return;
+    setState(() {
+      _isSavingBackendUrl = false;
+      _syncedCustomUrl = null;
+      _isBackendUrlDirty = false;
+      _backendUrlError = null;
+      _backendUrlController.clear();
+    });
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('Backend URL restored to default.')),
+      );
   }
 
   Widget _buildBackendAuthCard(

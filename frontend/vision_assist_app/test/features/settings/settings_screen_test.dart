@@ -8,6 +8,7 @@ import 'package:vision_assist_app/core/constants/app_spacing.dart';
 import 'package:vision_assist_app/core/errors/api_exceptions.dart';
 import 'package:vision_assist_app/core/theme/app_theme.dart';
 import 'package:vision_assist_app/features/analysis/data/speech_gateway.dart';
+import 'package:vision_assist_app/features/analysis/providers/analysis_providers.dart';
 import 'package:vision_assist_app/features/analysis/providers/speech_controller.dart';
 import 'package:vision_assist_app/features/auth/data/auth_repository.dart';
 import 'package:vision_assist_app/features/auth/data/secure_credential_store.dart';
@@ -80,7 +81,7 @@ void main() {
     expect(find.text('Appearance'), findsOneWidget);
     expect(find.text('Voice & Speech'), findsOneWidget);
     expect(find.text('Live Assistance'), findsOneWidget);
-    expect(find.text('Backend Connection'), findsNothing);
+    expect(find.text('Backend Connection'), findsOneWidget);
     expect(find.text('About & Reset'), findsOneWidget);
     expect(find.text(SettingsScreen.appVersionLabel), findsOneWidget);
 
@@ -444,17 +445,18 @@ void main() {
       expect(find.text('Backend Pairing Credential'), findsOneWidget);
 
       // Invalid credential shows inline error and does not persist.
-      await tester.enterText(find.byType(TextField), 'wrong-credential');
+      final dialogField = find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(dialogField, 'wrong-credential');
       await tester.tap(find.text('Verify & Save'));
       await tester.pumpAndSettle();
       expect(find.text('Invalid pairing credential.'), findsOneWidget);
       expect(await credentialStore.readPairingCredential(), isNull);
 
       // Valid credential persists in secure store and transitions UI status.
-      await tester.enterText(
-        find.byType(TextField),
-        'super-secret-pairing-key',
-      );
+      await tester.enterText(dialogField, 'super-secret-pairing-key');
       await tester.tap(find.text('Verify & Save'));
       await tester.pumpAndSettle();
 
@@ -476,6 +478,71 @@ void main() {
 
       expect(await credentialStore.readPairingCredential(), isNull);
       expect(find.text('Status: Not paired'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'displays, validates, saves, and clears custom backend URL without losing edits on rebuild',
+    (WidgetTester tester) async {
+      final container = await pumpSettings(tester);
+
+      expect(find.text('Backend Connection'), findsOneWidget);
+      expect(find.text('Effective URL: http://10.0.2.2:8000'), findsOneWidget);
+
+      final urlField = find.widgetWithText(TextField, 'Custom backend URL');
+      expect(urlField, findsOneWidget);
+
+      // Unsaved edits must survive unrelated provider rebuilds (e.g. theme change).
+      await tester.enterText(urlField, 'http://127.0.0.1:8000/');
+      await tester.pump();
+      await scrollAndTap(tester, find.text('Dark'));
+      expect(container.read(themeModeProvider), ThemeMode.dark);
+      expect(
+        tester.widget<TextField>(urlField).controller?.text,
+        'http://127.0.0.1:8000/',
+      );
+
+      // Saving valid URL normalizes trailing slash, persists, and updates apiConfigProvider.
+      await scrollAndTap(tester, find.text('Save URL'));
+      expect(find.text('Backend URL saved.'), findsOneWidget);
+      expect(
+        container.read(appSettingsProvider).customApiBaseUrl,
+        'http://127.0.0.1:8000',
+      );
+      expect(
+        container.read(apiConfigProvider).normalizedBaseUrl,
+        'http://127.0.0.1:8000',
+      );
+      expect(find.text('Effective URL: http://127.0.0.1:8000'), findsOneWidget);
+      expect(
+        prefs.getString('settings.custom_api_base_url'),
+        'http://127.0.0.1:8000',
+      );
+
+      // Invalid URL shows inline validation error and preserves last valid override.
+      await tester.enterText(urlField, 'ftp://invalid-host');
+      await tester.pump();
+      await scrollAndTap(tester, find.text('Save URL'));
+      expect(
+        find.textContaining('Enter a valid HTTP or HTTPS backend URL'),
+        findsOneWidget,
+      );
+      expect(
+        container.read(appSettingsProvider).customApiBaseUrl,
+        'http://127.0.0.1:8000',
+      );
+
+      // Clearing removes custom override and restores default configured URL.
+      await scrollAndTap(tester, find.text('Clear URL'));
+      expect(find.text('Backend URL restored to default.'), findsOneWidget);
+      expect(container.read(appSettingsProvider).customApiBaseUrl, isNull);
+      expect(
+        container.read(apiConfigProvider).normalizedBaseUrl,
+        'http://10.0.2.2:8000',
+      );
+      expect(find.text('Effective URL: http://10.0.2.2:8000'), findsOneWidget);
+      expect(tester.widget<TextField>(urlField).controller?.text, isEmpty);
+      expect(prefs.getString('settings.custom_api_base_url'), isNull);
     },
   );
 }
