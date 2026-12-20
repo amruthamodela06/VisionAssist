@@ -249,3 +249,73 @@ def test_depth_preserves_2d_shape_for_narrow_images(height: int, width: int) -> 
     assert result.normalized_depth_map.ndim == 2
     assert result.normalized_depth_map.shape == (height, width)
     assert np.all(np.isfinite(result.normalized_depth_map))
+
+
+# --- BUG-020 (#81): debug visualization never fails depth estimation ----------
+
+import app.modules.depth_estimation as depth_module  # noqa: E402
+
+
+def _debug_estimator() -> DepthEstimator:
+    return DepthEstimator(
+        settings=Settings(depth_debug_visualization=True),
+        pipeline_factory=lambda *_: (_FakeProcessor(), _FakeDepthModel()),
+    )
+
+
+def test_depth_debug_imwrite_false_is_logged_not_raised(monkeypatch, tmp_path, caplog) -> None:
+    monkeypatch.setattr(depth_module, "_DEBUG_OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(depth_module.cv2, "imwrite", lambda *_args, **_kw: False)
+
+    with caplog.at_level("WARNING", logger="visionassist.depth_estimation"):
+        result = _debug_estimator().estimate(np.zeros((48, 64, 3), dtype=np.uint8))
+
+    assert result.normalized_depth_map.shape == (48, 64)
+    assert "debug visualization write failed" in caplog.text
+
+
+def test_depth_debug_imwrite_exception_is_logged_not_raised(monkeypatch, tmp_path, caplog) -> None:
+    monkeypatch.setattr(depth_module, "_DEBUG_OUTPUT_DIR", tmp_path)
+
+    def _boom(*_args: Any, **_kw: Any) -> bool:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(depth_module.cv2, "imwrite", _boom)
+
+    with caplog.at_level("WARNING", logger="visionassist.depth_estimation"):
+        result = _debug_estimator().estimate(np.zeros((48, 64, 3), dtype=np.uint8))
+
+    assert result.width == 64 and result.height == 48
+    assert "could not be saved" in caplog.text
+
+
+def test_depth_debug_unwritable_output_dir_does_not_fail(monkeypatch, tmp_path) -> None:
+    blocker = tmp_path / "not_a_dir"
+    blocker.write_text("x")
+    monkeypatch.setattr(depth_module, "_DEBUG_OUTPUT_DIR", blocker / "outputs")
+
+    result = _debug_estimator().estimate(np.zeros((48, 64, 3), dtype=np.uint8))
+    assert result.summary is not None
+
+
+def test_depth_debug_visualizations_are_bounded(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(depth_module, "_DEBUG_OUTPUT_DIR", tmp_path)
+    monkeypatch.setattr(depth_module, "_MAX_DEBUG_VISUALIZATIONS", 3)
+    unrelated = tmp_path / "keep_me.png"
+    unrelated.write_bytes(b"not a depth map")
+
+    estimator = _debug_estimator()
+    for _ in range(6):
+        estimator.estimate(np.zeros((16, 16, 3), dtype=np.uint8))
+
+    assert len(list(tmp_path.glob("depth_*.png"))) == 3
+    assert unrelated.exists()
+
+
+def test_depth_debug_disabled_writes_nothing(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(depth_module, "_DEBUG_OUTPUT_DIR", tmp_path)
+    estimator = DepthEstimator(
+        pipeline_factory=lambda *_: (_FakeProcessor(), _FakeDepthModel()),
+    )
+    estimator.estimate(np.zeros((16, 16, 3), dtype=np.uint8))
+    assert list(tmp_path.iterdir()) == []

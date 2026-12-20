@@ -35,7 +35,7 @@ def _parse_clamped_box(
         y1 = int(raw_box["y1"])
         x2 = int(raw_box["x2"])
         y2 = int(raw_box["y2"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
 
     cx1 = max(0, min(x1, image_width))
@@ -45,6 +45,26 @@ def _parse_clamped_box(
     if cx2 <= cx1 or cy2 <= cy1:
         return None
     return (cx1, cy1, cx2, cy2)
+
+
+def _fallback_coord(raw_bbox: dict[str, Any], key: str) -> int:
+    """Return a non-negative int coordinate, or 0 when missing or not int-convertible."""
+    try:
+        return max(0, int(raw_bbox.get(key, 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def _fallback_bbox(raw_bbox: Any) -> dict[str, int]:
+    """Best-effort echo of an unusable bounding box that never raises.
+
+    Used only when ``_parse_clamped_box`` rejects a box. Non-dict inputs (lists,
+    strings, ``None``) and non-numeric coordinates degrade to ``0`` instead of
+    failing the whole fusion step (issue #81 / BUG-020).
+    """
+    if not isinstance(raw_bbox, dict):
+        return {"x1": 0, "y1": 0, "x2": 0, "y2": 0}
+    return {key: _fallback_coord(raw_bbox, key) for key in ("x1", "y1", "x2", "y2")}
 
 
 def _box_area(box: tuple[int, int, int, int]) -> int:
@@ -247,12 +267,7 @@ class ContextFusion:
                 }
             else:
                 position = None
-                bbox_out = {
-                    "x1": max(0, int(raw_bbox.get("x1", 0))),
-                    "y1": max(0, int(raw_bbox.get("y1", 0))),
-                    "x2": max(0, int(raw_bbox.get("x2", 0))),
-                    "y2": max(0, int(raw_bbox.get("y2", 0))),
-                }
+                bbox_out = _fallback_bbox(raw_bbox)
 
             fused_objects.append(
                 {
@@ -302,12 +317,7 @@ class ContextFusion:
                     "y2": ocr_box[3],
                 }
             else:
-                bbox_out = {
-                    "x1": max(0, int(raw_bbox.get("x1", 0))),
-                    "y1": max(0, int(raw_bbox.get("y1", 0))),
-                    "x2": max(0, int(raw_bbox.get("x2", 0))),
-                    "y2": max(0, int(raw_bbox.get("y2", 0))),
-                }
+                bbox_out = _fallback_bbox(raw_bbox)
 
             best_match: tuple[int, float, int, str, str] | None = None
             if ocr_box is not None:

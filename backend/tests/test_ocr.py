@@ -189,3 +189,52 @@ def test_ocr_invalid_image_input_raises_domain_error() -> None:
     recognizer = TextRecognizer(engine_factory=lambda **_: _FakePaddleOCR())
     with pytest.raises(OCRError, match="Invalid image"):
         recognizer.recognize(np.array([]))
+
+
+# --- BUG-020 (#81): malformed predictions map to OCRError ----------------------
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        # Non-numeric score -> float() ValueError
+        {"rec_texts": ["EXIT"], "rec_scores": ["high"], "rec_boxes": [[1, 2, 30, 40]]},
+        # Non-numeric box coordinate -> float() ValueError
+        {"rec_texts": ["EXIT"], "rec_scores": [0.9], "rec_boxes": [["a", "b", "c", "d"]]},
+        # Box entry without len() -> TypeError
+        {"rec_texts": ["EXIT"], "rec_scores": [0.9], "rec_boxes": [12345]},
+    ],
+    ids=["non_numeric_score", "non_numeric_box", "scalar_box"],
+)
+def test_malformed_ocr_predictions_raise_domain_error(bad_payload: dict[str, Any]) -> None:
+    """Malformed engine output must surface as OCRError, not raw ValueError/TypeError."""
+    recognizer = TextRecognizer(
+        engine_factory=lambda **_: _FakePaddleOCR(responses=[[bad_payload]])
+    )
+    with pytest.raises(OCRError, match="malformed predictions") as exc_info:
+        recognizer.recognize(np.zeros((64, 64, 3), dtype=np.uint8))
+    assert exc_info.value.__cause__ is not None
+
+
+def test_well_formed_ocr_predictions_unchanged_by_error_boundary() -> None:
+    """Happy-path normalization output stays identical."""
+    recognizer = TextRecognizer(
+        engine_factory=lambda **_: _FakePaddleOCR(
+            responses=[
+                [
+                    {
+                        "rec_texts": [" EXIT "],
+                        "rec_scores": [0.98765],
+                        "rec_boxes": np.array([[1, 2, 30, 40]]),
+                    }
+                ]
+            ]
+        )
+    )
+    assert recognizer.recognize(np.zeros((64, 64, 3), dtype=np.uint8)) == [
+        {
+            "text": "EXIT",
+            "confidence": 0.9877,
+            "bounding_box": {"x1": 1, "y1": 2, "x2": 30, "y2": 40},
+        }
+    ]

@@ -186,7 +186,13 @@ class TextRecognizer:
         elapsed_ms = round((time.perf_counter() - start) * 1000.0, 2)
         self._last_inference_time_ms = elapsed_ms
 
-        recognized = self._normalize_results(results, width=width, height=height)
+        try:
+            recognized = self._normalize_results(results, width=width, height=height)
+        except OCRError:
+            raise
+        except Exception as exc:
+            logger.exception("PaddleOCR result normalization failed")
+            raise OCRError("OCR produced malformed predictions.") from exc
         logger.info(
             "PaddleOCR inference completed",
             extra={
