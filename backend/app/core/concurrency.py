@@ -5,12 +5,57 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
-from collections.abc import AsyncIterator
+import os
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 
 from app.core.exceptions import ServiceBusyError
 
 logger = logging.getLogger("visionassist.concurrency")
+
+# Uvicorn uses this variable as the default for ``--workers`` when the flag is
+# not passed on the command line.
+WORKER_COUNT_ENV_VAR = "WEB_CONCURRENCY"
+
+
+def configured_worker_count(environ: Mapping[str, str] | None = None) -> int | None:
+    """Return the worker count requested through ``WEB_CONCURRENCY``, if any.
+
+    Returns ``None`` when the variable is unset, blank, or not an integer.
+    """
+    raw_value = (os.environ if environ is None else environ).get(WORKER_COUNT_ENV_VAR)
+    if raw_value is None or not raw_value.strip():
+        return None
+    try:
+        return int(raw_value.strip())
+    except ValueError:
+        return None
+
+
+def warn_if_multiple_workers(environ: Mapping[str, str] | None = None) -> bool:
+    """Log a warning when the environment requests more than one worker process.
+
+    Every Uvicorn worker loads its own copy of the YOLO, PaddleOCR and Depth
+    Anything models and has its own :class:`AnalysisConcurrencyLimiter`, so
+    ``N`` workers multiply model memory and allow ``N x MAX_CONCURRENT_ANALYSES``
+    concurrent analyses. The Docker image pins ``--workers 1`` (an explicit
+    flag overrides ``WEB_CONCURRENCY``), so this guards other launch paths.
+
+    Returns ``True`` when a warning was logged.
+    """
+    worker_count = configured_worker_count(environ)
+    if worker_count is None or worker_count <= 1:
+        return False
+    logger.warning(
+        "%s=%d requests multiple worker processes. VisionAssist is designed for a "
+        "single worker: each worker loads its own copy of every model and enforces "
+        "MAX_CONCURRENT_ANALYSES independently, multiplying memory use and CPU "
+        "concurrency. Run with --workers 1 and scale MAX_CONCURRENT_ANALYSES "
+        "instead. An explicit --workers flag overrides this variable.",
+        WORKER_COUNT_ENV_VAR,
+        worker_count,
+    )
+    return True
 
 
 class AnalysisConcurrencyLimiter:
