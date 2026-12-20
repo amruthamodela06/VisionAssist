@@ -114,6 +114,7 @@ Key settings in `backend/.env.example`:
 - `OCR_USE_DOC_ORIENTATION_CLASSIFY=false`
 - `OCR_USE_DOC_UNWARPING=false`
 - `OCR_USE_TEXTLINE_ORIENTATION=false`
+- `OCR_MIN_CONFIDENCE=0.5` (recognized text scored below this is dropped before it is shown or read aloud; `0.0` keeps every low-confidence fragment)
 - `EAGER_LOAD_MODELS=false` (`false` loads models lazily on first `/analyze` call and reuses them across requests; `true` preloads at startup)
 - `DEPTH_MODEL_NAME=depth-anything/Depth-Anything-V2-Small-hf`
 - `DEPTH_DEVICE=cpu` (enforced CPU-only)

@@ -189,3 +189,61 @@ def test_ocr_invalid_image_input_raises_domain_error() -> None:
     recognizer = TextRecognizer(engine_factory=lambda **_: _FakePaddleOCR())
     with pytest.raises(OCRError, match="Invalid image"):
         recognizer.recognize(np.array([]))
+
+
+def _recognizer_for(
+    texts: list[str], scores: list[float], **kwargs: Any
+) -> TextRecognizer:
+    boxes = np.array([[10, 10 + 40 * i, 120, 40 + 40 * i] for i in range(len(texts))])
+    fake_engine = _FakePaddleOCR(
+        responses=[[{"rec_texts": texts, "rec_scores": scores, "rec_boxes": boxes}]]
+    )
+    return TextRecognizer(engine_factory=lambda **_: fake_engine, **kwargs)
+
+
+def test_ocr_drops_low_confidence_text_by_default() -> None:
+    """Default threshold (0.5) drops low-confidence fragments typical of blur (#93)."""
+    recognizer = _recognizer_for(
+        ["EXIT", "Rn1ll", "PUSH", "olc"], [0.96, 0.31, 0.5, 0.4999]
+    )
+
+    result = recognizer.recognize(np.zeros((300, 300, 3), dtype=np.uint8))
+
+    # Exactly 0.5 is kept: the threshold is inclusive.
+    assert [item["text"] for item in result] == ["EXIT", "PUSH"]
+
+
+def test_ocr_min_confidence_zero_keeps_every_fragment() -> None:
+    """Operators can opt back in to unfiltered OCR with OCR_MIN_CONFIDENCE=0.0."""
+    recognizer = _recognizer_for(["EXIT", "Rn1ll"], [0.96, 0.05], min_confidence=0.0)
+
+    result = recognizer.recognize(np.zeros((300, 300, 3), dtype=np.uint8))
+
+    assert [item["text"] for item in result] == ["EXIT", "Rn1ll"]
+
+
+def test_ocr_drops_symbol_only_text_regardless_of_confidence() -> None:
+    """Strings with no letter or digit are noise and are never shown or spoken."""
+    recognizer = _recognizer_for(
+        ["|", "--", " :: ", "2", "Café", "№ 5", "50%"],
+        [0.99, 0.95, 0.9, 0.9, 0.9, 0.9, 0.9],
+        min_confidence=0.0,
+    )
+
+    result = recognizer.recognize(np.zeros((400, 300, 3), dtype=np.uint8))
+
+    assert [item["text"] for item in result] == ["2", "Café", "№ 5", "50%"]
+
+
+def test_ocr_min_confidence_defaults_and_env_override(monkeypatch) -> None:
+    """The 0.5 default applies to direct and environment-built settings alike."""
+    monkeypatch.delenv("OCR_MIN_CONFIDENCE", raising=False)
+    assert Settings().ocr_min_confidence == 0.5
+    assert Settings.from_env().ocr_min_confidence == 0.5
+
+    monkeypatch.setenv("OCR_MIN_CONFIDENCE", "0.0")
+    assert Settings.from_env().ocr_min_confidence == 0.0
+
+    monkeypatch.setenv("OCR_MIN_CONFIDENCE", "1.5")
+    with pytest.raises(ValueError):
+        Settings.from_env()

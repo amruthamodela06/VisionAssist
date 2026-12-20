@@ -144,4 +144,67 @@ void main() {
       'At middle depth, in the center of the image, 94% confidence, text: EMT',
     );
   });
+
+  group('OCR noise (#93)', () {
+    Map<String, dynamic> textItem(String text) => {
+      'text': text,
+      'confidence': 0.95,
+      'bounding_box': {'x1': 1, 'y1': 1, 'x2': 20, 'y2': 10},
+    };
+
+    Map<String, dynamic> withText(List<String> texts) {
+      final json = successJson();
+      final analysis = json['analysis'] as Map<String, dynamic>;
+      final items = [for (final text in texts) textItem(text)];
+      analysis['recognized_text'] = items;
+      final context = analysis['context'] as Map<String, dynamic>;
+      final bus = (context['objects'] as List).first as Map<String, dynamic>;
+      // Fused entries carry extra association fields; reuse the fixture's.
+      final template =
+          (bus['associated_text'] as List).first as Map<String, dynamic>;
+      bus['associated_text'] = [
+        for (final text in texts) {...template, 'text': text},
+      ];
+      return json;
+    }
+
+    test('never reads out symbol-only fragments', () {
+      final summary = summarize(
+        withText(['|', 'EXIT', ' -- ', '::', '2', 'Café', '№ 5']),
+      );
+
+      expect(summary.texts, ['EXIT', '2', 'Café', '№ 5']);
+      expect(summary.readableText, isNot(contains('|')));
+      expect(summary.readableText, isNot(contains('--')));
+      expect(
+        summary.objects.first.details,
+        endsWith('text: EXIT, 2, Café, № 5'),
+      );
+    });
+
+    test('treats a response with only symbol noise as having no text', () {
+      final summary = summarize(withText(['|', '--', '::']));
+
+      expect(summary.texts, isEmpty);
+      expect(summary.readableText, isNull);
+      expect(summary.objects.first.details, isNot(contains('text:')));
+    });
+
+    test('isReadableText needs a letter or digit in any script', () {
+      for (final text in [
+        'EXIT',
+        '2',
+        '50%',
+        'Café',
+        'Straße',
+        'मेट्रो',
+        '出口',
+      ]) {
+        expect(SceneSummary.isReadableText(text), isTrue, reason: text);
+      }
+      for (final text in ['', '   ', '|', '--', '::', '…', '•']) {
+        expect(SceneSummary.isReadableText(text), isFalse, reason: text);
+      }
+    });
+  });
 }

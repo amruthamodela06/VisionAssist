@@ -143,7 +143,10 @@ class Settings(BaseModel):
     ocr_use_doc_orientation_classify: bool = Field(default=False)
     ocr_use_doc_unwarping: bool = Field(default=False)
     ocr_use_textline_orientation: bool = Field(default=False)
-    ocr_min_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    # Recognized text scored below this is dropped before it is shown or spoken.
+    # 0.5 matches PaddleOCR's long-standing `drop_score` default; 0.0 keeps
+    # everything, including low-confidence fragments from blurry captures.
+    ocr_min_confidence: float = Field(default=0.5, ge=0.0, le=1.0)
 
     # Model initialization lifecycle and concurrency
     eager_load_models: bool = Field(default=False)
@@ -350,7 +353,7 @@ class Settings(BaseModel):
             ocr_use_textline_orientation=_parse_bool(
                 os.getenv("OCR_USE_TEXTLINE_ORIENTATION"), default=False
             ),
-            ocr_min_confidence=float(os.getenv("OCR_MIN_CONFIDENCE", "0.0")),
+            ocr_min_confidence=float(os.getenv("OCR_MIN_CONFIDENCE", "0.5")),
             eager_load_models=_parse_bool(os.getenv("EAGER_LOAD_MODELS"), default=False),
             max_concurrent_analyses=int(os.getenv("MAX_CONCURRENT_ANALYSES", "1")),
             analysis_queue_timeout_seconds=float(

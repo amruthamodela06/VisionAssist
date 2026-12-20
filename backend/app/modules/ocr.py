@@ -45,6 +45,15 @@ def _clamp_int(value: float, minimum: int, maximum: int) -> int:
     return max(minimum, min(int(round(value)), maximum))
 
 
+def _is_readable(text: str) -> bool:
+    """Return whether OCR text has a letter or digit worth showing or speaking.
+
+    Strings made only of punctuation or symbols (``"|"``, ``"--"``, ``"::"``)
+    are typical OCR noise from edges and textures, whatever their score.
+    """
+    return any(ch.isalnum() for ch in text)
+
+
 def _box_from_poly(poly: Any) -> tuple[float, float, float, float] | None:
     """Convert a polygon (Nx2 points) to an axis-aligned (x1, y1, x2, y2) tuple."""
     arr = np.asarray(poly, dtype=float)
@@ -239,7 +248,7 @@ class TextRecognizer:
         normalized_items: list[dict[str, Any]] = []
         for idx, text in enumerate(rec_texts):
             cleaned_text = str(text).strip()
-            if not cleaned_text:
+            if not _is_readable(cleaned_text):
                 continue
 
             score = float(rec_scores[idx]) if idx < len(rec_scores) else 0.0
