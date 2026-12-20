@@ -14,14 +14,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Minimal Linux system libraries for OpenCV, PyTorch CPU, and PaddlePaddle CPU
+# Minimal Linux system libraries for OpenCV, PyTorch CPU, and PaddlePaddle CPU.
+# libgl1/libglib2.0-0: required by the non-headless OpenCV wheels that ultralytics
+#   (opencv-python) and paddleocr -> paddlex (pinned opencv-contrib-python) depend on.
+# libgomp1: OpenMP runtime for PyTorch/PaddlePaddle CPU.
+# The X11 libs libsm6/libxext6/libxrender1 are not needed by current OpenCV wheels.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 \
     libglib2.0-0 \
     libgomp1 \
-    libsm6 \
-    libxext6 \
-    libxrender1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install CPU-only PyTorch and TorchVision first so Ultralytics does not pull CUDA wheels
@@ -33,9 +34,9 @@ RUN python -m pip install --upgrade pip \
         --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements.txt
 
-# Copy backend source code (weights and .env are excluded via .dockerignore)
+# Copy backend source code only (weights, .env files, tests and dev tooling are
+# excluded; run pytest locally with requirements-dev.txt)
 COPY app ./app
-COPY tests ./tests
 COPY .env.example ./.env.example
 COPY outputs/.gitkeep ./outputs/.gitkeep
 

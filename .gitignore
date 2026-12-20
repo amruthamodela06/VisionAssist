@@ -8,10 +8,11 @@ __pycache__/
 venv/
 env/
 
-# Environment & secrets
+# Environment & secrets (ignore every .env variant, e.g. .env.production;
+# only the committed .env.example templates are tracked)
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Testing & caches
 .pytest_cache/
