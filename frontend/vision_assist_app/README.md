@@ -15,6 +15,8 @@ To ensure consistent Android builds across all team members on Windows, use the 
 | **Android Gradle Plugin** | `9.3.1` | Configured in `android/settings.gradle.kts`. |
 | **Kotlin Gradle Plugin** | `2.4.20` | Configured in `android/settings.gradle.kts`. |
 | **Android `compileSdk`** | `37` | Requires **Android SDK Platform 37** installed in Android Studio SDK Manager. |
+| **Android `targetSdk`** | `36` | Pinned in `android/app/build.gradle.kts`; Google Play requires API 36 for new apps and, from 31 Aug 2026, for updates. |
+| **Android `minSdk`** | `24` | Pinned in `android/app/build.gradle.kts`; Android 7.0 and newer. |
 
 ## Fresh Windows Setup Procedure
 
