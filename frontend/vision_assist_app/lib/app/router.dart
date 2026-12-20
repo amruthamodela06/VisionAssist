@@ -2,6 +2,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/constants/app_routes.dart';
+import '../core/navigation/app_route_observer.dart';
 import '../features/analysis/analysis_results_screen.dart';
 import '../features/history/history_screen.dart';
 import '../features/home/home_screen.dart';
@@ -56,6 +57,8 @@ GoRouter createAppRouter({bool Function()? isOnboardingCompleted}) {
 
   return GoRouter(
     initialLocation: initialCompleted ? AppRoutes.home : AppRoutes.onboarding,
+    // Lets camera screens release the camera while another page covers them.
+    observers: [appRouteObserver],
     redirect: isOnboardingCompleted == null
         ? null
         : (context, state) {

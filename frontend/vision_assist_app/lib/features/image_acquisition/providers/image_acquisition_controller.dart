@@ -8,6 +8,7 @@ import '../../../shared/models/analyze_response.dart';
 import '../../../shared/models/image_input.dart';
 import '../../analysis/providers/analysis_providers.dart';
 import '../../history/providers/analysis_history_providers.dart';
+import '../data/camera_access_coordinator.dart';
 import '../data/camera_gateway.dart';
 import '../data/gallery_gateway.dart';
 import '../data/image_file_service.dart';
@@ -32,8 +33,14 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
 
   /// Identifies the latest operation, so late results from others are ignored.
   int _operation = 0;
-  bool _isSuspended = false;
+
+  /// Active reasons for keeping the camera released; see [suspend].
+  final Set<CameraSuspendReason> _suspendReasons = <CameraSuspendReason>{};
+  bool get _isSuspended => _suspendReasons.isNotEmpty;
   bool _resumeCamera = false;
+
+  /// Another screen took the camera; reopen it once this screen resumes.
+  bool _wasPreempted = false;
   bool _isRequestingAccess = false;
   bool _isOpeningCamera = false;
 
@@ -82,6 +89,7 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
     final replacedImage = _retainedImage ?? _currentImage;
     _retainedImage = null;
     _resumeCamera = false;
+    _wasPreempted = false;
     state = _openingCamera;
     await _releaseCamera();
     if (!_isCurrent(operation)) return;
@@ -104,7 +112,7 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
         return;
       }
 
-      final session = await _openSession(gateway);
+      final session = await _openSession();
       if (!_isCurrent(operation)) {
         await session.dispose();
         return;
@@ -293,10 +301,17 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
   /// Opens system settings so the user can allow camera access.
   Future<void> openSettings() => ref.read(cameraGatewayProvider).openSettings();
 
-  /// Releases the camera while the app is in the background.
-  Future<void> suspend() async {
-    if (_isSuspended) return;
-    _isSuspended = true;
+  /// Releases the camera while the app is in the background or while another
+  /// page covers the camera screen.
+  ///
+  /// Each [reason] is tracked separately: the camera reopens only after
+  /// [resume] has been called for every active reason.
+  Future<void> suspend({
+    CameraSuspendReason reason = CameraSuspendReason.background,
+  }) async {
+    final wasSuspended = _isSuspended;
+    _suspendReasons.add(reason);
+    if (wasSuspended) return;
 
     // Permission prompts briefly pause the Android activity; do not invalidate
     // the pending permission result or schedule a re-prompt on resume.
@@ -311,11 +326,14 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
     }
   }
 
-  /// Reopens the camera after [suspend], or after access is allowed in settings.
-  Future<void> resume() async {
-    if (!_isSuspended) return;
-    _isSuspended = false;
-    if (_resumeCamera) {
+  /// Ends the [suspend] for [reason]. Once no reason remains, reopens the
+  /// camera, or opens it after access was allowed in settings.
+  Future<void> resume({
+    CameraSuspendReason reason = CameraSuspendReason.background,
+  }) async {
+    if (!_suspendReasons.remove(reason)) return;
+    if (_isSuspended) return;
+    if (_resumeCamera || _wasPreempted) {
       _resumeCamera = false;
       await startCamera();
       return;
@@ -342,13 +360,36 @@ class ImageAcquisitionController extends Notifier<ImageAcquisitionState> {
     }
   }
 
-  Future<CameraSession> _openSession(CameraGateway gateway) async {
+  Future<CameraSession> _openSession() async {
     _isOpeningCamera = true;
     try {
-      return await gateway.open();
+      return await ref
+          .read(cameraAccessCoordinatorProvider)
+          .open(owner: this, onPreempted: _handlePreempted);
     } finally {
       _isOpeningCamera = false;
     }
+  }
+
+  /// Another camera screen took the camera; its coordinator already released
+  /// this controller's session.
+  void _handlePreempted() {
+    if (!ref.mounted) return;
+    _session = null;
+    if (state is! CameraReady) return;
+    _operation++;
+    if (_isSuspended) {
+      // Reopen when the screen is visible again.
+      _resumeCamera = true;
+      state = _openingCamera;
+      return;
+    }
+    _wasPreempted = true;
+    state = const AcquisitionFailure(
+      source: ImageSourceType.camera,
+      title: 'Camera in use',
+      message: 'Another screen is using the camera. Try again to use it here.',
+    );
   }
 
   ImageInput? get _currentImage {
