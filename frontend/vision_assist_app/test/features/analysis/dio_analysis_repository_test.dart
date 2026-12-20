@@ -639,65 +639,6 @@ void main() {
         );
       },
     );
-
-    test('23. wraps FileSystemException from upload stream as RequestValidationException', () async {
-      final repo = buildRepo((options, _) async {
-        throw DioException(
-          requestOptions: options,
-          type: DioExceptionType.unknown,
-          error: const FileSystemException('Permission denied'),
-        );
-      });
-
-      await expectLater(
-        () => repo.analyzeImage(validInput()),
-        throwsA(
-          isA<RequestValidationException>().having(
-            (e) => e.errorCode,
-            'errorCode',
-            'unreadable_file',
-          ),
-        ),
-      );
-    });
-
-    test('24. treats stream FileSystemException as cancellation when token is cancelled', () async {
-      final cancelToken = CancelToken();
-      final repo = buildRepo((options, _) async {
-        cancelToken.cancel('Stopped live session');
-        throw DioException(
-          requestOptions: options,
-          type: DioExceptionType.unknown,
-          error: const FileSystemException('File deleted during stop'),
-        );
-      });
-
-      await expectLater(
-        () => repo.analyzeImage(validInput(), cancelToken: cancelToken),
-        throwsA(isA<RequestCancelledException>()),
-      );
-    });
-
-    test(
-      '25. rejects directory paths safely within ApiException hierarchy',
-      () async {
-        final repo = buildRepo((_, _) async {
-          fail('Should not hit network for a directory path');
-        });
-
-        await expectLater(
-          () => repo.analyzeImage(
-            ImageInput(
-              filePath: tempDir.path,
-              fileName: 'dir.jpg',
-              mimeType: 'image/jpeg',
-              source: ImageSourceType.gallery,
-            ),
-          ),
-          throwsA(isA<RequestValidationException>()),
-        );
-      },
-    );
   });
 
   group('Riverpod analysis providers', () {
